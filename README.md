@@ -143,7 +143,7 @@ public/manifest.webmanifest  PWA manifest (home-screen app)
 public/icons/               180/192/512px app icons
 supabase/schema.sql         tables + RLS + trigger (run once)
 scripts/make-sample.mjs     synthetic export.xml generator (--profile=healthy|risk --days=N)
-tests/                      Vitest: parser + engine (28 tests)
+tests/                      Vitest: parser + engine (28 tests); tests/e2e/accounts.mjs = live accounts+persistence E2E (Playwright WebKit, 42 checks)
 .github/workflows/deploy.yml
 ```
 
