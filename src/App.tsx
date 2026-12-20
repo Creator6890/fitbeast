@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { analyze } from './lib/engine';
 import type { DayMetrics, ImportMeta, Profile, Report } from './lib/types';
@@ -44,6 +44,37 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'data', label: 'Data' },
 ];
 
+// Bottom tab-bar icons (phone layout).
+const NAV_ICONS: Record<Tab, ReactNode> = {
+  overview: (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+      <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+      <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+    </svg>
+  ),
+  trends: (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 17.5 9 11l4 3.5 8-9" />
+      <path d="M15.5 5.5H21V11" />
+    </svg>
+  ),
+  plan: (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 11.5l3 3L21.5 5" />
+      <path d="M20.5 12v6.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2H14" />
+    </svg>
+  ),
+  data: (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <ellipse cx="12" cy="5.5" rx="8" ry="3" />
+      <path d="M4 5.5v13c0 1.65 3.58 3 8 3s8-1.35 8-3v-13" />
+      <path d="M4 12c0 1.65 3.58 3 8 3s8-1.35 8-3" />
+    </svg>
+  ),
+};
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [config, setConfigState] = useState<SupabaseConfig | null>(getSupabaseConfig());
@@ -76,7 +107,7 @@ export default function App() {
   // ---------- toast auto-dismiss ----------
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 6000);
+    const t = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -351,6 +382,15 @@ export default function App() {
     if (sb) await sb.auth.signOut();
   };
 
+  const goTab = useCallback((id: Tab) => {
+    setView(id);
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const hasData = Object.keys(data.days).length > 0 && !!report;
   const tab: Tab = (TABS.find((t) => t.id === view || (t.id === 'trends' && view.startsWith('trends')))?.id ?? 'overview') as Tab;
 
@@ -381,7 +421,7 @@ export default function App() {
           {hasData && (
             <nav className="tabs" aria-label="Sections">
               {TABS.map((t) => (
-                <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setView(t.id)}>
+                <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => goTab(t.id)}>
                   {t.label}
                 </button>
               ))}
@@ -483,6 +523,17 @@ export default function App() {
         )}
       </main>
 
+      {hasData && (
+        <nav className="bottom-nav" aria-label="Sections">
+          {TABS.map((t) => (
+            <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => goTab(t.id)}>
+              {NAV_ICONS[t.id]}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+
       <footer className="footer">
         <span>FitBeast v{APP_VERSION}</span>
         <span className="foot-dot">·</span>
@@ -505,7 +556,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="toast" role="status">
+        <div className="toast" role="status" onClick={() => setToast(null)}>
           {toast}
         </div>
       )}

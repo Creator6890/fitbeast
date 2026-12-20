@@ -37,7 +37,12 @@ export default function Trends({ days, initialId }: { days: Record<string, DayMe
   const change = rv.recent !== undefined && rv.prior !== undefined ? rv.recent - rv.prior : undefined;
   const changePct = change !== undefined && rv.prior ? (change / Math.abs(rv.prior)) * 100 : undefined;
   const DECIMAL_SERIES = new Set(['resting_hr', 'hr_avg', 'hrv', 'resp_rate', 'breathing_dist', 'vo2max', 'sleep_hours', 'weight', 'body_fat']);
-  const tickFmt = (v: number) => (def.id === 'bedtime' ? clockFromMin(v) : DECIMAL_SERIES.has(def.id) ? v.toFixed(1) : def.fmt(v));
+  const tickFmt = (v: number) => {
+    if (def.id === 'bedtime') return clockFromMin(v);
+    if (def.id === 'steps') return v >= 1000 ? `${v >= 10000 ? Math.round(v / 1000) : (v / 1000).toFixed(1)}k` : String(Math.round(v));
+    if (DECIMAL_SERIES.has(def.id)) return v.toFixed(1);
+    return String(Math.round(v));
+  };
 
   const groups: { id: string; label: string }[] = [
     { id: 'vitals', label: 'Heart & fitness' },

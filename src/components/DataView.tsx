@@ -106,14 +106,12 @@ export default function DataView({
               <tbody>
                 {data.imports.map((im, i) => (
                   <tr key={im.id ?? i}>
-                    <td>{new Date(im.importedAt).toLocaleString()}</td>
-                    <td className="mono">{im.fileName}</td>
-                    <td>{kb(im.fileBytes)}</td>
-                    <td>{im.recordCount.toLocaleString('en-US')}</td>
-                    <td>{im.dayCount}</td>
-                    <td>
-                      {im.firstDay ? `${im.firstDay} → ${im.lastDay}` : '—'}
-                    </td>
+                    <td data-label="When">{new Date(im.importedAt).toLocaleString()}</td>
+                    <td data-label="File" className="mono">{im.fileName}</td>
+                    <td data-label="Size">{kb(im.fileBytes)}</td>
+                    <td data-label="Records">{im.recordCount.toLocaleString('en-US')}</td>
+                    <td data-label="Days">{im.dayCount}</td>
+                    <td data-label="Range">{im.firstDay ? `${im.firstDay} → ${im.lastDay}` : '—'}</td>
                   </tr>
                 ))}
               </tbody>

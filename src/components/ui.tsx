@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Severity } from '../lib/types';
 import { REFS } from '../lib/citations';
 import type { Point } from '../lib/series';
@@ -13,7 +13,7 @@ export function ScoreRing({ score, label, size = 176 }: { score: number; label: 
   const col = scoreColor(score);
   return (
     <div className="score-ring" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Health score ${score} out of 100, ${label}`}>
+      <svg width="100%" height="100%" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Health score ${score} out of 100, ${label}`}>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth={stroke} />
         <circle
           cx={size / 2}
@@ -74,11 +74,34 @@ export function Sparkline({ values, color = 'var(--lime)', width = 132, height =
   );
 }
 
+/** Measures the rendered width of a box so SVG charts can draw at 1:1 pixel scale (crisp text on phones). */
+function useBoxWidth(): [React.RefObject<HTMLDivElement>, number] {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const width = Math.round(el.getBoundingClientRect().width);
+      setW((prev) => (prev === width ? prev : width));
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  return [ref, w];
+}
+
 export function LineChart({
   points,
   avg,
   color = 'var(--lime)',
-  height = 260,
+  height,
   fmt,
   tickFmt,
 }: {
@@ -91,18 +114,34 @@ export function LineChart({
 }) {
   const tfmt = tickFmt ?? fmt;
   const [hover, setHover] = useState<number | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  const W = 860;
-  const H = height;
-  const padL = 8;
-  const padR = 62; // room for y-axis labels outside the plot area
-  const padT = 14;
-  const padB = 26;
+  const [ref, measured] = useBoxWidth();
+  // Ref + effect must be declared before the early returns below (rules of hooks).
+  const hideTimer = useRef<number | null>(null);
+  const lastTouch = useRef(0); // touch devices synthesise mouse events right after a tap
+  useEffect(
+    () => () => {
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    },
+    [],
+  );
+  const compact = measured > 0 && measured < 520;
+  const H = height ?? (compact ? 220 : 260);
 
   const all = [...points.map((p) => p.value), ...(avg ? avg.map((p) => p.value) : [])].filter((v): v is number => v !== undefined);
   if (points.length < 2 || !all.length) {
     return <div className="chart-empty">Not enough data in this range to draw this chart yet.</div>;
   }
+  if (!measured) {
+    // First pass: attach the ref so we can measure, then draw at true pixel width.
+    return <div className="chart" ref={ref} style={{ height: H }} />;
+  }
+
+  const W = Math.max(280, measured);
+  const padL = 4;
+  const padR = compact ? 42 : 50; // room for y-axis labels outside the plot area
+  const padT = 18;
+  const padB = 26;
+
   let min = Math.min(...all);
   let max = Math.max(...all);
   if (min === max) {
@@ -131,7 +170,8 @@ export function LineChart({
 
   const ticks = 4;
   const gridVals = Array.from({ length: ticks + 1 }, (_, i) => min + ((max - min) * i) / ticks);
-  const labelEvery = Math.max(1, Math.ceil(points.length / 6));
+  const maxLabels = compact ? 4 : 6;
+  const labelEvery = Math.max(1, Math.ceil(points.length / maxLabels));
 
   const onMove = (clientX: number) => {
     const el = ref.current;
@@ -141,34 +181,74 @@ export function LineChart({
     const i = Math.round(Math.max(0, Math.min(1, rel)) * (points.length - 1));
     setHover(i);
   };
+  // Touch: keep the tooltip on screen after a tap/drag ends, then auto-hide.
+  const cancelHide = () => {
+    if (hideTimer.current !== null) {
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  };
+  const touchStart = (clientX: number) => {
+    lastTouch.current = Date.now();
+    cancelHide();
+    onMove(clientX);
+  };
+  const touchEnd = () => {
+    lastTouch.current = Date.now();
+    cancelHide();
+    hideTimer.current = window.setTimeout(() => setHover(null), 3500);
+  };
+  const ghostMouse = () => Date.now() - lastTouch.current < 900;
   const hp = hover !== null ? points[hover] : null;
+  const tipLeft = hover !== null ? Math.min(W - 74, Math.max(74, x(hover))) : 0;
 
   return (
     <div
       className="chart"
       ref={ref}
-      onMouseMove={(e) => onMove(e.clientX)}
-      onMouseLeave={() => setHover(null)}
-      onTouchStart={(e) => onMove(e.touches[0].clientX)}
-      onTouchMove={(e) => onMove(e.touches[0].clientX)}
-      onTouchEnd={() => setHover(null)}
+      onMouseMove={(e) => {
+        if (!ghostMouse()) onMove(e.clientX);
+      }}
+      onMouseLeave={() => {
+        if (!ghostMouse()) setHover(null);
+      }}
+      onTouchStart={(e) => touchStart(e.touches[0].clientX)}
+      onTouchMove={(e) => {
+        lastTouch.current = Date.now();
+        onMove(e.touches[0].clientX);
+      }}
+      onTouchEnd={touchEnd}
+      onTouchCancel={() => {
+        cancelHide();
+        setHover(null);
+      }}
     >
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} preserveAspectRatio="none" aria-label="Trend chart">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Trend chart">
         {gridVals.map((g, i) => (
           <g key={i}>
-            <line x1={padL} x2={W - padR} y1={y(g)} y2={y(g)} stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+            <line x1={padL} x2={W - padR} y1={y(g)} y2={y(g)} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
             <text x={W - 1} y={y(g) - 5} textAnchor="end" fontSize="11" fill="var(--muted)" className="mono">
               {tfmt(g)}
             </text>
           </g>
         ))}
-        {points.map((p, i) =>
-          i % labelEvery === 0 ? (
-            <text key={p.day} x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : 'middle'} fontSize="11" fill="var(--muted)" className="mono">
+        {points.map((p, i) => {
+          if (i % labelEvery !== 0) return null;
+          const nearEnd = x(i) > W - padR - 18;
+          return (
+            <text
+              key={p.day}
+              x={nearEnd ? W - padR - 2 : x(i)}
+              y={H - 6}
+              textAnchor={i === 0 ? 'start' : nearEnd ? 'end' : 'middle'}
+              fontSize="11"
+              fill="var(--muted)"
+              className="mono"
+            >
               {shortDay(p.day)}
             </text>
-          ) : null,
-        )}
+          );
+        })}
         {avg && <path d={path(avg)} fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />}
         {!avg && <path d={path(points)} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />}
         {avg &&
@@ -177,13 +257,13 @@ export function LineChart({
           )}
         {hover !== null && (
           <g>
-            <line x1={x(hover)} x2={x(hover)} y1={padT} y2={H - padB} stroke="rgba(255,255,255,0.25)" strokeWidth="1" />
+            <line x1={x(hover)} x2={x(hover)} y1={padT} y2={H - padB} stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
             {hp?.value !== undefined && <circle cx={x(hover)} cy={y(hp.value)} r="4.5" fill={color} stroke="#07090b" strokeWidth="2" />}
           </g>
         )}
       </svg>
       {hover !== null && hp && (
-        <div className="chart-tip" style={{ left: `${(x(hover) / W) * 100}%` }}>
+        <div className="chart-tip" style={{ left: tipLeft }}>
           <span className="mono">{longDay(hp.day)}</span>
           <strong>{hp.value !== undefined ? fmt(hp.value) : 'no reading'}</strong>
         </div>

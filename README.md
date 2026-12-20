@@ -51,7 +51,21 @@ Each flag carries the numbers that triggered it, what to do about it, and a cita
 - **Weekly plan:** 3–7 concrete actions generated from findings/focus areas (book a doctor visit, home sleep apnea test, ECG, Zone-2 minutes, interval session, strength sessions, extra steps, earlier bedtime, post-meal walks, recovery week, morning light, 60/60 hearing rule). Tick items off — progress resets each Monday and is stored on-device.
 - **Trends:** 20 metrics with 30/90/365/all ranges, 7-day moving average, hover/touch tooltip, range stats and last-30-days vs previous-30 comparison.
 
-### 4. Storage
+### 4. Phone-first UI
+
+The layout is designed to be used on a phone browser (tested in WebKit with an iPhone 14 Pro viewport):
+
+- **Bottom tab bar** (Overview / Trends / Plan / Data) in the thumb zone with icons and safe-area inset padding; the desktop pill tabs hide on phones. Switching tabs scrolls to top.
+- **Compact hero:** headline → score ring → 2-column pillar grid → summary/chips, so the whole report header fits in about one screen instead of two.
+- **Full-screen Settings sheet** with a sticky header and its own scroll; inputs are 16px (no iOS zoom-on-focus) and 46px tall with a custom-styled select.
+- **Touch-sized controls:** 44px minimum buttons, 42px header icons, 40px plan checkboxes, 42px metric chips, 40px range toggles.
+- **Charts draw at true pixel size** (measured with `ResizeObserver`, viewBox = rendered pixels) instead of scaling a fixed 860px viewBox — axis labels stay crisp and un-squished. Tapping or dragging the chart pins a date + value tooltip for ~3.5s (ignores the ghost mouse events touch browsers fire after a tap) and never blocks vertical scrolling.
+- **Data table becomes label/value rows** on phones; import history stays readable without horizontal scrolling.
+- **Onboarding reorders on phones** so the dropzone and "Choose export.xml" button are visible in the first screen, before the feature list.
+- **Home-screen app:** `manifest.webmanifest` + 180/192/512px icons, `apple-mobile-web-app-capable`, `theme-color` and safe-area padding, so "Add to Home Screen" opens standalone with the dark status bar. Static assets are small (≈140 KB gzipped JS + 7 KB CSS + a 13 KB worker), so reloads are fast on mobile data.
+- Notices (toasts) sit above the tab bar, are dark-themed, auto-dismiss in 4.5s and can be tapped away.
+
+### 5. Storage
 
 - **Local mode (default):** everything stays in IndexedDB in your browser. No account needed.
 - **Cloud mode (optional):** connect your own Supabase project in Settings → sign up/sign in with email + password → daily summaries, import history and report snapshots sync. Importing while signed in writes to your account. If you sign in for the first time with local data present, it is uploaded to your account automatically.
@@ -121,6 +135,8 @@ src/
     types.ts                shared types
   components/               Overview, Trends, PlanView, DataView, SettingsView, ImportDrop, ui
   styles.css                design system (dark, lime accent), responsive
+public/manifest.webmanifest  PWA manifest (home-screen app)
+public/icons/               180/192/512px app icons
 supabase/schema.sql         tables + RLS + trigger (run once)
 scripts/make-sample.mjs     synthetic export.xml generator (--profile=healthy|risk --days=N)
 tests/                      Vitest: parser + engine (28 tests)
@@ -160,6 +176,7 @@ tests/                      Vitest: parser + engine (28 tests)
 - `npm test`: 28 tests pass — parser rollups, source dedupe, unit conversions, chunk-boundary/CRLF handling, the Safari-safe slice reader (File-like object without `stream()`/async iteration, multi-byte UTF-8 split across 7-byte slices, progress, empty file), healthy vs concerning profiles, edge cases and false-positive guards.
 - Browser E2E (Chromium): demo import, real `export.xml` upload through the file input, `.zip` rejection, all four tabs, plan checkbox persistence, settings modal, mobile 390 px layout with no horizontal overflow.
 - WebKit (Safari engine, Playwright): a real 409 MB / 1.05 M-record `export.xml` imported through the file input in 1.5 s with progress UI; Overview, Trends and Plan render; IndexedDB persists across reload; no JS errors.
+- Mobile (WebKit, iPhone 14 Pro viewport + touch): zero horizontal overflow on all tabs, bottom tab bar shown / desktop tabs hidden, all interactive controls ≥ 40px, Settings sheet scrolls internally, chart renders 347×220 at 1:1 with legible axis labels, tap-tooltip pins and auto-hides, last content sits 94px above the tab bar at max scroll, inputs 16px (select 46px), onboarding CTA visible without scrolling. Desktop (1280×900) re-checked: tab pill nav intact, hero grid balanced, chart 721×260.
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
 - SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 28 RLS/schema checks — all pass; adding a permissive policy makes the isolation check fail (mutation test).
 

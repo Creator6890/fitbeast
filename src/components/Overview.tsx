@@ -23,18 +23,9 @@ export default function Overview({ report, days, onNavigate }: { report: Report;
   return (
     <div className="stack">
       <section className="hero card">
-        <div className="hero-copy">
-          <div className="eyebrow">
-            FitBeast report · {longDay(report.stats.firstDay)} → {longDay(report.stats.lastDay)}
-          </div>
+        <div className="hero-head">
+          <div className="eyebrow">FitBeast report · {longDay(report.stats.firstDay)} → {longDay(report.stats.lastDay)}</div>
           <h1>{headline(report.score)}</h1>
-          <p className="lede">{report.summary}</p>
-          <div className="hero-chips">
-            <span className="chip">{report.stats.days} days tracked</span>
-            {report.stats.ageYears && <span className="chip">age {report.stats.ageYears}</span>}
-            <span className="chip">{urgentOrDiscuss.length ? `${urgentOrDiscuss.length} doctor-level flag${urgentOrDiscuss.length > 1 ? 's' : ''}` : 'no doctor-level flags'}</span>
-            <span className="chip">{report.focus.length} focus area{report.focus.length === 1 ? '' : 's'}</span>
-          </div>
         </div>
         <div className="hero-score">
           <ScoreRing score={report.score} label={report.scoreLabel} />
@@ -54,6 +45,15 @@ export default function Overview({ report, days, onNavigate }: { report: Report;
                 <div className="pillar-note">{p.note}</div>
               </div>
             ))}
+          </div>
+        </div>
+        <div className="hero-foot">
+          <p className="lede">{report.summary}</p>
+          <div className="hero-chips">
+            <span className="chip">{report.stats.days} days tracked</span>
+            {report.stats.ageYears && <span className="chip">age {report.stats.ageYears}</span>}
+            <span className="chip">{urgentOrDiscuss.length ? `${urgentOrDiscuss.length} doctor-level flag${urgentOrDiscuss.length > 1 ? 's' : ''}` : 'no doctor-level flags'}</span>
+            <span className="chip">{report.focus.length} focus area{report.focus.length === 1 ? '' : 's'}</span>
           </div>
         </div>
       </section>
