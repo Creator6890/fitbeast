@@ -61,6 +61,7 @@ function buildStats(m: DayMetrics, days: Record<string, DayMetrics>, day: string
   };
   add('steps', 'Steps', m.steps, (v) => n(v), (x) => x.steps);
   add('sleep', 'Sleep', m.sleepAsleepMin, (v) => `${(v / 60).toFixed(1)} h`, (x) => x.sleepAsleepMin);
+  add('recovery', 'Recovery', m.recoveryPct, (v) => `${Math.round(v)} %`, (x) => x.recoveryPct);
   add('rhr', 'Resting HR', m.restingHr, (v) => `${Math.round(v)} bpm`, (x) => x.restingHr, true);
   add('hrv', 'HRV', m.hrvAvg, (v) => `${Math.round(v)} ms`, (x) => x.hrvAvg);
   add('exercise', 'Exercise', m.exerciseMin, (v) => `${Math.round(v)} min`, (x) => x.exerciseMin);

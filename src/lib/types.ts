@@ -26,6 +26,7 @@ export interface DayMetrics {
   hrMax?: number;
   hrCount?: number;
   restingHr?: number;
+  recoveryPct?: number; // WHOOP recovery 0–100 (other sources don't record it)
   hrvAvg?: number;
   hrvCount?: number;
   walkingHr?: number;
@@ -113,6 +114,44 @@ export interface ImportMeta {
   firstDay?: string;
   lastDay?: string;
   appVersion: string;
+  source?: SourceKind;
+}
+
+/** Wearable data sources FitBeast can ingest. */
+export type SourceKind = 'apple' | 'whoop' | 'fitbit';
+
+export const SOURCE_LABELS: Record<SourceKind, string> = {
+  apple: 'Apple Health',
+  whoop: 'WHOOP',
+  fitbit: 'Fitbit',
+};
+
+/** A file held in memory while a WHOOP / Fitbit / ZIP import is parsed. */
+export interface VirtualFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+/** Result of parsing a WHOOP or Fitbit export into the shared per-day model. */
+export interface SourceParseResult {
+  days: Record<string, DayMetrics>;
+  stats: { records: number; parsed: number; skipped: number; workouts: number; days: number; firstDay?: string; lastDay?: string };
+  warnings: string[];
+  filesUsed: string[];
+}
+
+/** Per-source daily rollups kept locally so the merged view can be rebuilt deterministically. */
+export interface SourceEntry {
+  kind: SourceKind;
+  importedAt: string;
+  fileName: string;
+  bytes: number;
+  recordCount: number;
+  dayCount: number;
+  firstDay?: string;
+  lastDay?: string;
+  workouts: number;
+  days: Record<string, DayMetrics>;
 }
 
 export interface ParseStats {

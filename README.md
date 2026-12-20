@@ -1,10 +1,10 @@
 # FitBeast
 
-**Your Apple Health export, decoded.** A free, static web app that parses the raw `export.xml` from Apple Health on your device, turns it into trends and a score, flags medical patterns worth showing a doctor, and builds a weekly action plan for optimal health.
+**Your wearables' exports, decoded.** A free, static web app that parses raw data from **Apple Health** (`export.xml`), **WHOOP** (Data Export ZIP/CSVs) and **Fitbit** (Google Takeout ZIP/JSON/CSV) on your device, merges it into one timeline, turns it into trends and a score, flags medical patterns worth showing a doctor, and builds a weekly action plan for optimal health.
 
 - Free hosting: static site (GitHub Pages / Cloudflare Pages / Vercel / Netlify).
 - Free backend: optional Supabase free tier (auth + Postgres with row-level security).
-- Privacy: parsing happens in a Web Worker in your browser. Local mode uploads nothing; cloud mode (your own Supabase) stores only per-day summaries — never the raw XML.
+- Privacy: parsing happens in a Web Worker in your browser. Local mode uploads nothing; cloud mode (your own Supabase) stores only per-day summaries — never the raw export files.
 
 > FitBeast is a wellness tool, not a medical device. It applies published guideline thresholds to wearable data and is not a diagnosis. Always discuss symptoms and concerning readings with a qualified clinician.
 
@@ -21,6 +21,23 @@
 - Unit normalisation: `mi`/`m` → km, `kJ` → kcal, `lb`/`g` → kg, `mmol/L` → mg/dL, `degF` → °C, fractions → %, `count/s` → bpm, and so on.
 - Sanity filters: heart rate outside 25–250 bpm is dropped; sleep samples with invalid durations are skipped.
 - `<Me>` characteristics give date of birth, sex and height (for age/sex-specific norms).
+
+### 1b. WHOOP and Fitbit imports
+
+Every source is parsed in the same Web Worker, turned into the same per-day `DayMetrics` model, and merged into one timeline. All parsing is local — only per-day summaries ever sync.
+
+- **WHOOP** — drop the ZIP from the WHOOP app (More → App Settings → Data Export) or the loose CSVs. Reads `physiological_cycles.csv` (recovery %, resting HR, HRV, skin temperature, SpO₂, respiratory rate, inline sleep summary, plus `Steps` when present), `sleeps.csv` (sleep onset/wake, in-bed, light/deep/REM/awake minutes, nap flag; the longest non-nap per day wins) and `workouts.csv` (activity, duration, energy, distance). Journal entries are ignored. Cycles run sleep-to-sleep, so every row is attributed to its **wake day** (`Wake onset` date, falling back to cycle start), matching Apple Health's sleep dating. WHOOP has no "exercise minutes" field — total workout minutes are used for the `exerciseMin` slot. Headers are normalised (`Recovery score %` → `recovery_score_pct`, `Deep (SWS) duration (min)` → `deep_duration`) and files are classified by header sniffing, so renamed French exports still work. New metric: `recoveryPct` (0–100), shown as the **Recovery** tile in Calendar day view and the **Recovery (WHOOP)** series in Trends.
+- **Fitbit** — drop the Google Takeout ZIP(s) (takeout.google.com → Fitbit / Google Health), or pick the JSON/CSV files. Two layouts are supported:
+  - *Legacy* `Takeout/Fitbit/Global Export Data/*.json`: `steps-*`, `distance-*`, `sleep-*`, `resting_heart_rate-*`, `exercise-*`, `weight-*`. Per-minute UTC timestamps (`MM/DD/YY HH:MM:SS`) are bucketed into local days with the device's timezone and de-duplicated (Google's 30-day batches overlap). Distance is centimetres → km. Sleep uses `dateOfSleep` with `levels.summary` stages; naps are ignored when a main sleep exists. Weight JSON has no unit: BMI-implied height decides pounds vs kg, falling back to >120 = lb.
+  - *Newer* `*_GoogleData/*.csv`: per-minute `steps_*.csv`, `distance_*.csv` (metres), `active_minutes_*.csv` (moderate+very → exercise minutes), daily `daily_resting_heart_rate.csv`, `daily_heart_rate_variability.csv` (RMSSD), `daily_respiratory_rate.csv`, `weight.csv` (grams), and `UserSleeps_*.csv` + `UserSleepStages_*.csv` joined by `sleep_id` (with UTC offsets, so the wake day is the local date of `sleep_end`).
+  - *CSV folders*: `Oxygen Saturation (SpO2)/Daily SpO2 - *.csv` (`average_value`), `Heart Rate Variability/Daily Heart Rate Variability Summary - *.csv` (`rmssd`), `Daily Respiratory Rate Summary - *.csv`, `body_fat_*.csv`.
+  - Skipped on purpose: `heart_rate-*.json` / `heart_rate_*.csv` (per-second samples we never use), `calories-*.json` (includes basal burn, not comparable to active energy), `user_profile.json` and other account files. ZIP entries are filtered **before** inflation (fflate), so a 500 MB Takeout only inflates the files it needs.
+- **ZIP handling** — WHOOP ZIPs (any folder layout), single or multi-part Fitbit Takeout ZIPs (`takeout-…-001.zip`, `-002.zip`, …), and mixed loose files. A ZIP that is an Apple Health `export.zip` gets a clear "unzip it first" message instead of a parse failure. Picking files from two sources in one go is refused with an explanation.
+- **Merging** (`src/lib/merge.ts`) — each source keeps its own per-day rollups in `StoredData.sources` (local only) and the merged `days` map is rebuilt deterministically after every import:
+  - scalar fields (`steps`, `activeKcal`, `restingHr`, `hrvAvg`, `spo2Avg`, `respRate`, `wristTempC`, `weightKg`, `recoveryPct`, …): **Apple Health → WHOOP → Fitbit**, first defined value wins — the same walk is never added twice;
+  - sleep fields travel as a **bundle** from the first source reporting sleep for that night, so stages/timings from different bands are never mixed;
+  - workouts come from the first source that has them that day.
+  - Re-importing a source replaces its overlapping days and keeps the rest; importing a different source only fills that source's layer. Datasets without a source breakdown (a cloud mirror pulled onto a new device) are kept as an Apple-priority base so nothing already stored is lost. Only days whose merged value changed are pushed to Supabase.
 
 ### 2. Clinical flags ("medical signs to act on")
 
@@ -90,12 +107,12 @@ The layout is designed to be used on a phone browser (tested in WebKit with an i
 npm install
 npm run samples     # generates synthetic demo exports in samples/ and public/samples/
 npm run dev         # http://localhost:5173
-npm test            # 28 parser + engine tests
+npm test            # 57 unit tests (parser, engine, calendar, WHOOP/Fitbit sources, merge)
 npm run build       # samples + type-check + production build to dist/
 npm run preview     # serve dist on http://localhost:4173
 ```
 
-Open the app and click **Healthy demo** or **Concerning demo** to see the full flow without an Apple export. For real data: iPhone **Health → profile picture → Export All Health Data**, unzip the resulting `export.zip`, and drop `export.xml` into the app.
+Open the app and click **Healthy demo** or **Concerning demo** to see the full flow without an Apple export. For real data: iPhone **Health → profile picture → Export All Health Data**, unzip the resulting `export.zip`, and drop `export.xml` into the app. WHOOP users drop the Data Export ZIP (or CSVs); Fitbit users drop their Google Takeout ZIP (or the JSON/CSV files) — each source can be added separately and merges into the same timeline.
 
 ---
 
@@ -140,9 +157,14 @@ Full step-by-step for creating a fresh project from scratch (own account) — cr
 index.html                  Vite entry
 src/
   main.tsx, App.tsx         app shell, auth lifecycle, import orchestration
-  worker.ts                 Web Worker: streams a File through the parser
+  worker.ts                 Web Worker: routes dropped files to the Apple / WHOOP / Fitbit parsers
   lib/
     parser.ts               streaming export.xml → per-day rollups (HealthAggregator)
+    ingest.ts               import orchestration: source detection, ZIP expansion, routing
+    whoop.ts                WHOOP CSV parser (cycles, sleeps, workouts → DayMetrics)
+    fitbit.ts               Fitbit Takeout parser (Global Export Data JSON + _GoogleData CSV)
+    csv.ts, zip.ts, merge.ts CSV reader, filtered ZIP reader (fflate), multi-source merge
+
     engine.ts               flags, focus areas, score pillars, weekly plan
     metrics.ts              date/stat helpers, FRIEND VO₂max norms, BMI, workout helpers
     series.ts               metric definitions for tiles and trends
@@ -155,7 +177,7 @@ public/manifest.webmanifest  PWA manifest (home-screen app)
 public/icons/               180/192/512px app icons
 supabase/schema.sql         tables + RLS + trigger (run once)
 scripts/make-sample.mjs     synthetic export.xml generator (--profile=healthy|risk --days=N)
-tests/                      Vitest: parser + engine + calendar (39 tests); tests/e2e/accounts.mjs = live accounts+persistence E2E (Playwright WebKit, 42 checks)
+tests/                      Vitest: parser + engine + calendar + sources (57 tests); tests/e2e/{accounts,calendar,sources}.mjs = Playwright WebKit E2E scripts (live accounts 42 checks, calendar 37, multi-source 42)
 .github/workflows/deploy.yml
 ```
 
@@ -198,6 +220,7 @@ RPC: `delete_my_account()` (security definer, `auth.uid()`-scoped) deletes the c
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
 - SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 33 RLS/schema checks — all pass (incl. cross-user reads/writes, anon denial, signup trigger, self-service `delete_my_account()` cascade); adding a permissive policy makes the isolation check fail (mutation test).
 - Live backend (the real Supabase project, over REST with the publishable key): 20 checks — signup returns a session, profiles trigger fires, upsert replaces a day, a second user reads 0 of the first user's rows, cross-user inserts/patch are refused (403 / 0 rows), anon is denied (401).
+- Multi-source E2E in WebKit (iPhone 14 Pro, 42 checks): Apple sample → 120 days → WHOOP ZIP import (7 days, 2 workouts) adds 2 new days, keeps Apple steps on overlap days, adds WHOOP recovery %, ignores naps, parses the workout → Calendar shows the Recovery tile + WHOOP stages/workout → Fitbit Takeout ZIP (legacy JSON + _GoogleData CSV, heart-rate JSON skipped) adds 2026-12-22 (steps 7800, distance 6.2 km, sleep stages from UserSleeps+UserSleepStages, RHR/HRV/resp/weight/body-fat) and 2026-12-18 → multi-file Fitbit import → loose WHOOP CSV fills recovery on a Fitbit-only day (WHOOP outranks Fitbit for RHR) → Apple export.zip and mixed-source picks show friendly errors and change nothing → Trends lists Recovery (WHOOP) → 124 merged days, no overflow, no unexpected JS errors. Unit tests in `tests/sources.test.ts` (18 tests: WHOOP CSVs incl. renamed French export + ZIP, Fitbit legacy JSON / new CSV / timezone bucketing / unit heuristics, ingest routing + ZIP errors, merge precedence/bundles/re-import/legacy-base/changedDays).
 - Calendar E2E in WebKit (iPhone 14 Pro, 37 checks): 5-tab nav includes Calendar → month grid has 42 cells, ring day count, strip + 4-stat summary, day tap updates selection, metric chip re-colours rings (value 90 → 8.7k on Steps), month prev/next round-trip, Latest jumps to newest day → week bars (7 cols, goal legend, ▲▼ vs last week), bar tap selects day → day view hero verdict + 15 tiles + sleep/workouts card, prev/next day, empty-day states, zero overflow at every step, no JS errors; desktop 1280×900 renders likewise. Unit tests: `tests/calendar.test.ts` (11 tests: grids, month shift clamping, labels, day score, heat fractions/colours).
 - Accounts E2E in WebKit against the built app (42 checks): sign-up → import → cloud rows verified in Postgres → reload keeps session without duplicating imports → wrong-password and forgot-password flows → second device sign-in sees the same 120 days → second account starts empty and is isolated → back to first account → **offline import queues in the outbox and flushes on reconnect** → delete account removes auth user + cascades data → no JS errors.
 
@@ -207,6 +230,9 @@ RPC: `delete_my_account()` (security definer, `auth.uid()`-scoped) deletes the c
 - `export.xml` from Apple includes overlapping per-source rows; hourly max-per-source is a heuristic, not Apple's internal source-priority algorithm. Additive totals may differ a few percent from the Health app.
 - The engine anchors analysis on the latest day present in the import, not today, so an old export still produces the report it deserves.
 - Cloud sync covers summaries and reports only; multi-device conflict resolution is last-write-wins per day.
+- WHOOP/Fitbit imports are metric rollups, not full fidelity: WHOOP's `Energy burned (cal)` (total, incl. basal) is not mapped to active energy, Fitbit's `calories-*.json` is skipped for the same reason, and neither band's "strain", "sleep score" or "readiness" is modelled. WHOOP cycles are dated by wake day; if a cycle has no `Wake onset` it falls back to the cycle start date.
+- Fitbit Takeout layouts drift over time (Google Health renamed the folders in 2026). The parser handles the documented legacy `Global Export Data` JSON and the newer `_GoogleData` CSV faces; unrecognised files are ignored and only recognised ones are listed in Sources. Weight JSON has no unit, so the pounds-vs-kg decision is a BMI/height heuristic.
+- Per-source breakdown is local only: the cloud stores the merged `daily_metrics`, so a new device that signs in sees one combined timeline (re-import a source there to get its row back in Sources).
 - Menstrual cycle, medications, ECG CSV files (in `electrocardiograms/` inside `export.zip`) and nutrition records are not parsed yet.
 - English-language UI, India/US guideline context (WHO/ACC-AHA generalizable).
 

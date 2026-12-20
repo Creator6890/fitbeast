@@ -1,7 +1,9 @@
 import type { StoredData } from '../lib/store';
 import ImportDrop from './ImportDrop';
-import { longDay } from './ui';
+import { longDay, shortDay } from './ui';
 import type { ImportState } from '../App';
+import { listSources } from '../lib/merge';
+import { SOURCE_LABELS } from '../lib/types';
 
 const kb = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`);
 
@@ -11,7 +13,7 @@ export default function DataView({
   email,
   pendingChanges = 0,
   imp,
-  onFile,
+  onFiles,
   onClear,
   onGoSettings,
   onGoAccount,
@@ -21,27 +23,31 @@ export default function DataView({
   email?: string;
   pendingChanges?: number;
   imp: ImportState;
-  onFile: (f: File) => void;
+  onFiles: (files: File[]) => void;
   onClear: () => void;
   onGoSettings: () => void;
   onGoAccount: () => void;
 }) {
   const days = Object.keys(data.days).sort();
   const lastImport = data.imports[0];
+  const sources = listSources(data.sources);
 
   return (
     <div className="stack">
       <section>
         <div className="section-head">
           <div>
-            <h2>Import Apple Health data</h2>
-            <p>Re-importing a newer export merges it in: days present in both are replaced by the newer values.</p>
+            <h2>Import health data</h2>
+            <p>
+              Apple Health <span className="mono">export.xml</span>, WHOOP export (ZIP or CSVs) or Fitbit Google Takeout (ZIP or JSON/CSV files). Re-importing a source refreshes its
+              days; different sources merge into one timeline — Apple Health wins, WHOOP fills gaps, Fitbit fills the rest.
+            </p>
           </div>
           <span className={`mode-badge ${mode === 'cloud' ? 'cloud' : ''} ${pendingChanges > 0 ? 'pending' : ''}`}>
             {mode === 'cloud' ? `Synced · ${email ?? 'account'}` : 'On this device only'}
           </span>
         </div>
-        <ImportDrop onFile={onFile} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} error={imp.error} />
+        <ImportDrop onFiles={onFiles} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} note={imp.note} error={imp.error} />
       </section>
 
       <div className="data-grid">
@@ -92,15 +98,75 @@ export default function DataView({
           )}
         </section>
 
+        <section className="card source-card">
+          <h3>Sources</h3>
+          {sources.length === 0 ? (
+            days.length > 0 ? (
+              <div className="source-list">
+                <div className="source-row">
+                  <span className="source-dot src-merged" aria-hidden="true" />
+                  <div className="source-copy">
+                    <strong>Combined timeline</strong>
+                    <span>
+                      {days.length} day{days.length === 1 ? '' : 's'} · {shortDay(days[0])} – {shortDay(days[days.length - 1])} {days[days.length - 1].slice(0, 4)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="muted small">No sources yet — import a file above.</p>
+            )
+          ) : (
+            <div className="source-list">
+              {sources.map((src) => (
+                <div className="source-row" key={src.kind}>
+                  <span className={`source-dot src-${src.kind}`} aria-hidden="true" />
+                  <div className="source-copy">
+                    <strong>{SOURCE_LABELS[src.kind]}</strong>
+                    <span>
+                      {src.dayCount} day{src.dayCount === 1 ? '' : 's'} · {src.workouts} workout{src.workouts === 1 ? '' : 's'}
+                      {src.firstDay ? ` · ${shortDay(src.firstDay)} – ${shortDay(src.lastDay!)} ${src.lastDay!.slice(0, 4)}` : ''}
+                    </span>
+                  </div>
+                  <span className="source-file mono" title={src.fileName}>
+                    {src.fileName}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {sources.length === 0 && days.length > 0 && (
+            <p className="muted small">
+              This timeline came from your account, which stores the merged days. The per-source breakdown stays on the device that imported; import a source here to see it
+              listed separately.
+            </p>
+          )}
+          <p className="muted small">
+            Apple Health takes priority when two sources record the same metric for a day (so a walk is never counted twice); WHOOP adds recovery %, HRV, sleep and workouts where Apple
+            has nothing; Fitbit fills whatever is still missing. Sleep stages always come from a single source per night.
+          </p>
+        </section>
+
         <section className="card">
-          <h3>How to export from your iPhone</h3>
+          <h3>How to export each band</h3>
           <ol className="howto">
-            <li>Open the <strong>Health</strong> app → tap your profile picture (top right).</li>
-            <li>Tap <strong>Export All Health Data</strong> → confirm. It builds <span className="mono">export.zip</span> and opens the share sheet (this can take a minute).</li>
-            <li>AirDrop or save it to your Mac, then double-click the zip to get <span className="mono">export.xml</span> (or run <span className="mono">unzip export.zip export.xml</span>).</li>
-            <li>Drop <span className="mono">export.xml</span> above. Parsing happens on this device.</li>
+            <li>
+              <strong>Apple Health:</strong> Health app → profile picture → <strong>Export All Health Data</strong> → unzip <span className="mono">export.zip</span> and drop{' '}
+              <span className="mono">export.xml</span>.
+            </li>
+            <li>
+              <strong>WHOOP:</strong> WHOOP app → More → App Settings → <strong>Data Export</strong> → Create Export → email link with a ZIP (<span className="mono">physiological_cycles.csv</span>,{' '}
+              <span className="mono">sleeps.csv</span>, <span className="mono">workouts.csv</span>). Drop the ZIP as-is or the CSVs.
+            </li>
+            <li>
+              <strong>Fitbit:</strong> takeout.google.com → tick <strong>Fitbit</strong> (or Google Health) → export → download the ZIP(s) → drop the ZIP or the files from{' '}
+              <span className="mono">Global Export Data</span> / <span className="mono">_GoogleData</span> folders.
+            </li>
           </ol>
-          <p className="muted small">Tip: exports can be 100–800 MB if you have years of data. The parser streams the file and keeps only per-day totals, so memory use stays small.</p>
+          <p className="muted small">
+            Exports can be 100–800 MB (Apple) or hundreds of files (Fitbit). Everything is parsed on this device; Fitbit's per-second heart-rate files and WHOOP's journal are skipped on
+            purpose.
+          </p>
         </section>
       </div>
 
@@ -114,6 +180,7 @@ export default function DataView({
               <thead>
                 <tr>
                   <th>When</th>
+                  <th>Source</th>
                   <th>File</th>
                   <th>Size</th>
                   <th>Records</th>
@@ -125,6 +192,7 @@ export default function DataView({
                 {data.imports.map((im, i) => (
                   <tr key={im.id ?? i}>
                     <td data-label="When">{new Date(im.importedAt).toLocaleString()}</td>
+                    <td data-label="Source">{im.source ? SOURCE_LABELS[im.source] : 'Apple Health'}</td>
                     <td data-label="File" className="mono">{im.fileName}</td>
                     <td data-label="Size">{kb(im.fileBytes)}</td>
                     <td data-label="Records">{im.recordCount.toLocaleString('en-US')}</td>

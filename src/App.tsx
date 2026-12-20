@@ -23,7 +23,8 @@ import {
   type StoredData,
   type SupabaseConfig,
 } from './lib/store';
-import type { StreamResult } from './lib/parser';
+import type { IngestResult } from './lib/ingest';
+import { applyImport, changedDays } from './lib/merge';
 import Overview from './components/Overview';
 import Trends from './components/Trends';
 import PlanView from './components/PlanView';
@@ -33,7 +34,7 @@ import SettingsView from './components/SettingsView';
 import AccountView, { type AccountMode, type AccountSyncInfo, type AuthReply } from './components/AccountView';
 import ImportDrop from './components/ImportDrop';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const EMPTY: StoredData = { profile: {}, days: {}, imports: [] };
 
 export interface ImportState {
@@ -41,6 +42,7 @@ export interface ImportState {
   progress: number;
   total: number;
   fileName?: string;
+  note?: string;
   error?: string | null;
 }
 
@@ -374,19 +376,28 @@ export default function App() {
 
   // ---------- import ----------
   const finishImport = useCallback(
-    async (res: StreamResult, file: File) => {
+    async (res: IngestResult, files: File[]) => {
       const cur = dataRef.current;
-      const mergedDays: Record<string, DayMetrics> = { ...cur.days, ...res.days };
+      const importedAt = new Date().toISOString();
+      const fileName = files.length === 1 ? files[0].name : `${res.label} export (${files.length} files)`;
       const profile: Profile = { ...cur.profile };
       if (res.profile.sex) profile.sex = res.profile.sex;
       if (res.profile.birthDate) profile.birthDate = res.profile.birthDate;
       if (res.profile.heightCm) profile.heightCm = res.profile.heightCm;
-      profile.updatedAt = new Date().toISOString();
+      profile.updatedAt = importedAt;
+
+      const folded = applyImport(
+        cur,
+        { source: res.source, days: res.days, bytes: res.bytes, stats: res.stats, filesUsed: res.filesUsed },
+        fileName,
+        importedAt,
+      );
+      const mergedDays = folded.days;
 
       const meta: ImportMeta = {
         id: uid(),
-        importedAt: new Date().toISOString(),
-        fileName: file.name,
+        importedAt,
+        fileName,
         fileBytes: res.bytes,
         recordCount: res.stats.parsed,
         skippedCount: res.stats.skipped,
@@ -394,9 +405,11 @@ export default function App() {
         firstDay: res.stats.firstDay,
         lastDay: res.stats.lastDay,
         appVersion: APP_VERSION,
+        source: res.source,
       };
       const rep = analyze(mergedDays, profile);
-      const next: StoredData = { profile, days: mergedDays, imports: [meta, ...cur.imports], owner: userRef.current?.id ?? cur.owner, updatedAt: meta.importedAt };
+      const next: StoredData = { profile, days: mergedDays, imports: [meta, ...cur.imports], sources: folded.sources, owner: userRef.current?.id ?? cur.owner, updatedAt: meta.importedAt };
+      const changed = changedDays(cur.days, mergedDays);
 
       try {
         // 1. Always persist locally first — a cloud hiccup must never lose an import.
@@ -407,79 +420,84 @@ export default function App() {
         // 2. Then push to the account (or queue it).
         let suffix = '';
         if (mode === 'cloud' && userRef.current) {
-          const r = await pushImportToCloud(res.days, profile, meta, rep);
+          const r = await pushImportToCloud(changed, profile, meta, rep);
           if (r === 'synced') suffix = ' · synced to your account';
           else if (r === 'queued') suffix = ' · saved on this device, will sync when online';
         }
-        setImp({ busy: false, progress: res.bytes, total: file.size, fileName: file.name, error: null });
-        setToast(`Imported ${res.stats.parsed.toLocaleString('en-US')} records across ${res.stats.days.toLocaleString('en-US')} days (${res.stats.workouts} workouts)${suffix}.`);
+        setImp({ busy: false, progress: res.bytes, total: res.bytes, fileName, error: null });
+        const warn = res.warnings[0] ? ` ${res.warnings[0]}` : '';
+        setToast(`Imported ${res.stats.parsed.toLocaleString('en-US')} ${res.label} records across ${res.stats.days.toLocaleString('en-US')} days (${res.stats.workouts} workouts)${suffix}.${warn}`);
         setView('overview');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (e) {
-        setImp({ busy: false, progress: res.bytes, total: file.size, fileName: file.name, error: `Parsed fine, but saving failed: ${errMsg(e)}` });
+        setImp({ busy: false, progress: res.bytes, total: res.bytes, fileName, error: `Parsed fine, but saving failed: ${errMsg(e)}` });
       }
     },
     [mode, pushImportToCloud],
   );
 
   const startImport = useCallback(
-    (file: File) => {
-      if (/\.zip$/i.test(file.name)) {
+    (files: File[]) => {
+      const list = files.filter(Boolean);
+      if (!list.length) return;
+      const bad = list.find((f) => !/\.(xml|zip|csv|json)$/i.test(f.name));
+      if (bad) {
         setImp({
           busy: false,
           progress: 0,
           total: 0,
-          error: 'That is export.zip. Unzip it first (double-click on a Mac, or run  unzip export.zip export.xml ) and drop the export.xml inside.',
+          error: `Unsupported file: ${bad.name}. Choose Apple Health export.xml, a WHOOP export (.zip or .csv) or Fitbit Takeout files (.zip, .json, .csv).`,
         });
         return;
       }
-      if (!/\.xml$/i.test(file.name)) {
-        setImp({ busy: false, progress: 0, total: 0, error: 'Please choose the export.xml file from your Apple Health export.' });
+      const biggest = Math.max(...list.map((f) => f.size));
+      if (biggest > 3 * 1024 ** 3) {
+        setImp({ busy: false, progress: 0, total: 0, error: 'That file is over 3 GB, which is larger than any export FitBeast can process in a browser tab.' });
         return;
       }
-      if (file.size > 3 * 1024 ** 3) {
-        setImp({ busy: false, progress: 0, total: 0, error: 'That file is over 3 GB, which is larger than any Apple Health export we support in a browser tab.' });
-        return;
-      }
-      setImp({ busy: true, progress: 0, total: file.size, fileName: file.name, error: null });
+      const total = list.reduce((n, f) => n + f.size, 0);
+      const label = list.length === 1 ? list[0].name : `${list.length} files`;
+      setImp({ busy: true, progress: 0, total, fileName: label, error: null, note: undefined });
 
       let worker: Worker;
       try {
         worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
       } catch (e) {
-        setImp({ busy: false, progress: 0, total: file.size, error: `This browser could not start the parser worker: ${errMsg(e)}` });
+        setImp({ busy: false, progress: 0, total, error: `This browser could not start the parser worker: ${errMsg(e)}` });
         return;
       }
       worker.onmessage = (ev: MessageEvent) => {
         const msg = ev.data as
-          | { type: 'progress'; bytesRead: number; total: number }
-          | { type: 'done'; result: StreamResult }
+          | { type: 'progress'; bytesRead: number; total: number; note?: string }
+          | { type: 'done'; result: IngestResult }
           | { type: 'error'; message: string; stack?: string };
         if (msg.type === 'progress') {
-          setImp((p) => ({ ...p, progress: msg.bytesRead, total: msg.total || p.total }));
+          setImp((p) => ({ ...p, progress: msg.bytesRead || p.progress, total: msg.total || p.total, note: msg.note }));
         } else if (msg.type === 'error') {
           worker.terminate();
-          console.error('[fitbeast] parser error:', msg.message, msg.stack ?? '');
-          setImp((p) => ({ ...p, busy: false, error: `Could not parse the file: ${msg.message}` }));
+          const friendly = /(\.zip|^Choose |^Import |^No WHOOP|^No Fitbit|^Unrecognised|^Unsupported|^Those |^That ZIP|^No readable)/.test(msg.message);
+          // Expected user errors (wrong file, mixed sources) are explained inline; only log unexpected parser failures.
+          if (!friendly) console.error('[fitbeast] parser error:', msg.message, msg.stack ?? '');
+          setImp((p) => ({ ...p, busy: false, note: undefined, error: friendly ? msg.message : `Could not parse the file: ${msg.message}` }));
         } else if (msg.type === 'done') {
           worker.terminate();
           if (!msg.result.stats.parsed) {
             setImp({
               busy: false,
               progress: msg.result.bytes,
-              total: file.size,
-              error: 'No Apple Health records were found in that file. Make sure it is export.xml from the Health app (starts with <?xml and <HealthData>).',
+              total,
+              error: `No ${msg.result.label} records were found in ${label}. Make sure you picked the right export file.`,
             });
             return;
           }
-          void finishImport(msg.result, file);
+          void finishImport(msg.result, list);
         }
       };
       worker.onerror = (ev) => {
         worker.terminate();
-        setImp((p) => ({ ...p, busy: false, error: `Parser crashed: ${ev.message || 'unknown error'}` }));
+        setImp((p) => ({ ...p, busy: false, note: undefined, error: `Parser crashed: ${ev.message || 'unknown error'}` }));
       };
-      worker.postMessage({ file });
+      worker.postMessage({ files: list });
     },
     [finishImport],
   );
@@ -490,7 +508,7 @@ export default function App() {
         const res = await fetch(`${import.meta.env.BASE_URL}samples/sample-${kind}.xml`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
-        startImport(new File([blob], `demo-${kind}.xml`, { type: 'text/xml' }));
+        startImport([new File([blob], `demo-${kind}.xml`, { type: 'text/xml' })]);
       } catch (e) {
         setToast(`Demo file not available: ${errMsg(e)}. Run "npm run samples" to generate it.`);
       }
@@ -762,15 +780,15 @@ export default function App() {
           <div className="stack onboarding">
             <section className="hero card onboarding-hero">
               <div className="hero-copy">
-                <div className="eyebrow">Apple Health → a plan you can act on</div>
+                <div className="eyebrow">Apple Health · WHOOP · Fitbit → a plan you can act on</div>
                 <h1>
                   Your watch already knows.
                   <br />
                   <span className="grad">FitBeast tells you what it means.</span>
                 </h1>
                 <p className="lede">
-                  Drop in your Apple Health <span className="mono">export.xml</span>. FitBeast parses every raw record on this device, rolls it up into trends, flags the
-                  medical patterns worth a doctor visit, and gives you this week's plan for optimal health.
+                  Drop in your Apple Health <span className="mono">export.xml</span>, a WHOOP export or a Fitbit Takeout. FitBeast parses every raw record on this device,
+                  merges what each band knows into one timeline, flags the medical patterns worth a doctor visit, and gives you this week's plan for optimal health.
                 </p>
               </div>
               <div className="onboarding-points">
@@ -790,7 +808,7 @@ export default function App() {
             </section>
 
             <section className="card import-card">
-              <ImportDrop onFile={startImport} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} error={imp.error} />
+              <ImportDrop onFiles={startImport} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} note={imp.note} error={imp.error} />
               {config && !user && (
                 <div className="account-cta">
                   <div>
@@ -835,6 +853,13 @@ export default function App() {
                 <h3>Drop export.xml above</h3>
                 <p>It parses on-device in seconds. You get a score, medical flags, focus areas and a weekly plan — re-import any time to refresh the trends.</p>
               </div>
+              <div className="card step">
+                <div className="step-num">+</div>
+                <h3>WHOOP or Fitbit too?</h3>
+                <p>
+                  Drop the WHOOP export ZIP (App Settings → Data Export) or your Fitbit Google Takeout ZIP here as well — they merge into the same days, week and calendar.
+                </p>
+              </div>
             </section>
           </div>
         ) : tab === 'overview' ? (
@@ -852,7 +877,7 @@ export default function App() {
             email={user?.email}
             pendingChanges={sync.pendingChanges}
             imp={imp}
-            onFile={startImport}
+            onFiles={startImport}
             onClear={clearAll}
             onGoSettings={() => setShowSettings(true)}
             onGoAccount={config ? openAccount : () => setShowSettings(true)}

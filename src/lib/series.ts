@@ -29,6 +29,7 @@ export const sleepEffOf = (m: DayMetrics): number | undefined => {
 
 export const SERIES: SeriesDef[] = [
   { id: 'resting_hr', label: 'Resting heart rate', unit: 'bpm', group: 'vitals', get: (m) => m.restingHr, fmt: (v) => `${Math.round(v)} bpm` },
+  { id: 'recovery', label: 'Recovery (WHOOP)', unit: '%', group: 'vitals', get: (m) => m.recoveryPct, fmt: (v) => `${Math.round(v)}%` },
   { id: 'hrv', label: 'HRV (SDNN)', unit: 'ms', group: 'vitals', get: (m) => m.hrvAvg, fmt: (v) => `${Math.round(v)} ms` },
   { id: 'hr_avg', label: 'Average heart rate', unit: 'bpm', group: 'vitals', get: (m) => m.hrAvg, fmt: (v) => `${Math.round(v)} bpm` },
   { id: 'spo2', label: 'Blood oxygen (SpO₂)', unit: '%', group: 'resp', get: (m) => m.spo2Avg, fmt: (v) => `${v.toFixed(1)}%` },

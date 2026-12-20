@@ -2,12 +2,14 @@
 // (auth + Postgres with row-level security). The local store doubles as an offline mirror and
 // as the outbox for cloud writes that fail while offline.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { DayMetrics, ImportMeta, Profile, Report } from './types';
+import type { DayMetrics, ImportMeta, Profile, Report, SourceEntry, SourceKind } from './types';
 
 export interface StoredData {
   profile: Profile;
   days: Record<string, DayMetrics>;
   imports: ImportMeta[];
+  /** Per-source daily rollups (Apple / WHOOP / Fitbit). `days` is always their merge. */
+  sources?: Partial<Record<SourceKind, SourceEntry>>;
   /** Account this local mirror belongs to (undefined = anonymous local-mode data). */
   owner?: string;
   updatedAt?: string;
