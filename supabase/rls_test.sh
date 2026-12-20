@@ -103,6 +103,15 @@ $PSQL -c "insert into auth.users (id,email) values ('33333333-3333-3333-3333-333
 check "trigger creates profile for new signup" "1" "$($PSQL -c "select count(*) from public.profiles where id='33333333-3333-3333-3333-333333333333'")"
 check "user B row intact after all attempts" "1" "$($PSQL -c "select count(*) from public.daily_metrics where user_id='$B'")"
 
+# --- self-service account deletion (RPC) ---
+as_user "$A" "select public.delete_my_account();" >/dev/null 2>&1
+check "user A deleted own account (auth user gone)" "0" "$($PSQL -c "select count(*) from auth.users where id='$A'")"
+check "user A profile cascaded away" "0" "$($PSQL -c "select count(*) from public.profiles where id='$A'")"
+check "user A daily data cascaded" "0" "$($PSQL -c "select count(*) from public.daily_metrics where user_id='$A'")"
+check "user B still exists after A deleted account" "1" "$($PSQL -c "select count(*) from auth.users where id='$B'")"
+$PSQL -c "begin; set local role anon; select public.delete_my_account(); commit;" >/dev/null 2>&1
+check "anon cannot call delete_my_account" "1" "$([ $? -ne 0 ] && echo 1 || echo 0)"
+
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

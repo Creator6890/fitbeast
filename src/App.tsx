@@ -5,14 +5,21 @@ import type { DayMetrics, ImportMeta, Profile, Report } from './lib/types';
 import {
   clearCloud,
   clearLocal,
+  clearOutbox,
+  deleteAccountCloud,
+  flushOutbox,
   getSupabase,
   getSupabaseConfig,
   loadCloud,
   loadLocal,
+  loadOutbox,
+  outboxChanges,
+  queueOutbox,
   saveImportCloud,
   saveLocal,
   saveProfileCloud,
   setSupabaseConfig,
+  uid,
   type StoredData,
   type SupabaseConfig,
 } from './lib/store';
@@ -22,9 +29,10 @@ import Trends from './components/Trends';
 import PlanView from './components/PlanView';
 import DataView from './components/DataView';
 import SettingsView from './components/SettingsView';
+import AccountView, { type AccountMode, type AccountSyncInfo, type AuthReply } from './components/AccountView';
 import ImportDrop from './components/ImportDrop';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const EMPTY: StoredData = { profile: {}, days: {}, imports: [] };
 
 export interface ImportState {
@@ -75,6 +83,37 @@ const NAV_ICONS: Record<Tab, ReactNode> = {
   ),
 };
 
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+function synthImportMeta(local: StoredData, days: Record<string, DayMetrics>, fileName?: string): ImportMeta {
+  const keys = Object.keys(days).sort();
+  const li = local.imports[0];
+  return {
+    id: uid(),
+    importedAt: new Date().toISOString(),
+    fileName: fileName ?? li?.fileName ?? 'local-days.xml',
+    fileBytes: li?.fileBytes ?? 0,
+    recordCount: li?.recordCount ?? 0,
+    skippedCount: 0,
+    dayCount: keys.length,
+    firstDay: keys[0],
+    lastDay: keys[keys.length - 1],
+    appVersion: APP_VERSION,
+  };
+}
+
+function friendlyAuthError(message: string): AuthReply {
+  const m = message.toLowerCase();
+  if (m.includes('invalid login credentials')) return { ok: false, message: "That email and password don't match. Check them, or use “Forgot password?”." };
+  if (m.includes('email not confirmed')) return { ok: false, message: 'Confirm your email first — check your inbox (you can resend below).', confirmationPending: true };
+  if (m.includes('already registered') || m.includes('already been registered')) return { ok: false, message: 'That email already has an account. Sign in instead.' };
+  if (m.includes('rate limit') || m.includes('too many')) return { ok: false, message: 'Too many attempts — wait a minute and try again.' };
+  if (m.includes('password should be')) return { ok: false, message: 'Password must be at least 6 characters.' };
+  if (m.includes('failed to fetch') || m.includes('networkerror')) return { ok: false, message: "Couldn't reach the server. Check your connection and try again." };
+  return { ok: false, message };
+}
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [config, setConfigState] = useState<SupabaseConfig | null>(getSupabaseConfig());
@@ -83,20 +122,27 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [view, setView] = useState<string>('overview');
   const [showSettings, setShowSettings] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
+  const [accountMode, setAccountMode] = useState<AccountMode>('signin');
+  const [sync, setSync] = useState<AccountSyncInfo>({ pendingChanges: 0, syncing: false, offline: false });
   const [imp, setImp] = useState<ImportState>({ busy: false, progress: 0, total: 0 });
   const [toast, setToast] = useState<string | null>(null);
 
   const dataRef = useRef(data);
   dataRef.current = data;
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
   const handledUser = useRef<string | null>(null);
 
-  // ---------- boot: local data first ----------
+  // ---------- boot: local mirror first (instant render, works offline) ----------
   useEffect(() => {
     (async () => {
       try {
         const local = await loadLocal();
         dataRef.current = local;
         setData(local);
+        const out = await loadOutbox();
+        setSync((s) => ({ ...s, pendingChanges: outboxChanges(out) }));
       } catch {
         /* fresh browser or blocked storage */
       }
@@ -111,89 +157,211 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // ---------- session handling ----------
-  const onSession = useCallback(async (session: { user: User } | null) => {
-    const sb = getSupabase();
-    if (!session?.user || !sb) {
-      handledUser.current = null;
-      setUser(null);
-      setMode('local');
-      try {
-        const local = await loadLocal();
-        dataRef.current = local;
-        setData(local);
-      } catch {
-        /* ignore */
-      }
-      return;
-    }
-    if (handledUser.current === session.user.id) return;
-    handledUser.current = session.user.id;
-    setUser(session.user);
-    setMode('cloud');
+  const refreshPending = useCallback(async () => {
     try {
-      let cloud = await loadCloud(sb, session.user.id);
-      // First sign-in with local data → upload it so nothing is lost.
-      const localSnap = await loadLocal();
-      const localDays = Object.keys(localSnap.days);
-      if (Object.keys(cloud.days).length === 0 && localDays.length > 0) {
-        const li = localSnap.imports[0];
-        const sorted = [...localDays].sort();
-        const meta: ImportMeta = {
-          importedAt: new Date().toISOString(),
-          fileName: li?.fileName ?? 'local-import.xml',
-          fileBytes: li?.fileBytes ?? 0,
-          recordCount: li?.recordCount ?? 0,
-          skippedCount: 0,
-          dayCount: localDays.length,
-          firstDay: sorted[0],
-          lastDay: sorted[sorted.length - 1],
-          appVersion: APP_VERSION,
-        };
-        await saveImportCloud(sb, session.user.id, localSnap.days, localSnap.profile, meta, analyze(localSnap.days, localSnap.profile));
-        cloud = await loadCloud(sb, session.user.id);
-        setToast('Your local data was uploaded to your account.');
-      }
-      dataRef.current = cloud;
-      setData(cloud);
-      setView((v) => (v.startsWith('trends') || v === 'plan' || v === 'data' ? v : 'overview'));
-    } catch (e) {
-      setToast(`Signed in, but cloud data could not be loaded: ${e instanceof Error ? e.message : String(e)}. Using local data.`);
-      const local = await loadLocal();
-      dataRef.current = local;
-      setData(local);
-      setMode('local');
+      const out = await loadOutbox();
+      setSync((s) => ({ ...s, pendingChanges: outboxChanges(out) }));
+    } catch {
+      /* ignore */
     }
   }, []);
 
-  // ---------- auth subscription (re-subscribes when Supabase config changes) ----------
+  // ---------- session lifecycle ----------
+  const deactivateSession = useCallback(async () => {
+    handledUser.current = null;
+    setUser(null);
+    setMode('local');
+    try {
+      const local = await loadLocal();
+      dataRef.current = local;
+      setData(local);
+      const out = await loadOutbox();
+      setSync({ pendingChanges: outboxChanges(out), syncing: false, offline: false });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const activateSession = useCallback(async (session: { user: User } | null) => {
+    const sb = getSupabase();
+    if (!session?.user || !sb) {
+      await deactivateSession();
+      return;
+    }
+    const u = session.user;
+    if (handledUser.current === u.id) {
+      setUser(u);
+      return;
+    }
+    handledUser.current = u.id;
+    setUser(u);
+    setMode('cloud');
+    setSync((s) => ({ ...s, syncing: true, offline: false }));
+    try {
+      // 1. Push anything that was queued while offline / on a failed save.
+      let flushedDays = 0;
+      try {
+        const flushed = await flushOutbox(sb, u.id);
+        flushedDays = flushed?.days ?? 0;
+      } catch {
+        /* keep the outbox; we'll retry on the next sync */
+      }
+
+      // 2. Load the cloud copy.
+      let cloud = await loadCloud(sb, u.id);
+
+      // 3. Merge local-only days (first sign-in on this device) without overwriting cloud days.
+      //    Never merge a mirror that belongs to a different account (shared browser / second user).
+      const local = await loadLocal();
+      const sameOwner = !local.owner || local.owner === u.id;
+      const localKeys = sameOwner ? Object.keys(local.days) : [];
+      const cloudKeys = new Set(Object.keys(cloud.days));
+      const onlyLocal = localKeys.filter((d) => !cloudKeys.has(d));
+      if (cloudKeys.size === 0 && localKeys.length > 0) {
+        const meta = synthImportMeta(local, local.days, local.imports[0]?.fileName ?? 'local-import.xml');
+        await saveImportCloud(sb, u.id, local.days, { ...local.profile }, meta, analyze(local.days, local.profile));
+        cloud = await loadCloud(sb, u.id);
+        setToast('Your local data was uploaded to your account.');
+      } else if (onlyLocal.length > 0) {
+        const subset: Record<string, DayMetrics> = {};
+        for (const d of onlyLocal) subset[d] = local.days[d];
+        const meta = synthImportMeta(local, subset);
+        const mergedProfile: Profile = {
+          sex: local.profile.sex ?? cloud.profile.sex,
+          birthDate: local.profile.birthDate ?? cloud.profile.birthDate,
+          heightCm: local.profile.heightCm ?? cloud.profile.heightCm,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveImportCloud(sb, u.id, subset, mergedProfile, meta);
+        cloud = await loadCloud(sb, u.id);
+        setToast(`Merged ${onlyLocal.length} local day${onlyLocal.length === 1 ? '' : 's'} into your account.`);
+      } else if (flushedDays > 0) {
+        setToast(`Synced ${flushedDays} queued day${flushedDays === 1 ? '' : 's'}.`);
+      }
+
+      // 4. Make it current and refresh the local mirror (tagged with its owner).
+      cloud.owner = u.id;
+      dataRef.current = cloud;
+      setData(cloud);
+      saveLocal(cloud).catch(() => {});
+      setSync({ lastSyncedAt: new Date().toISOString(), pendingChanges: 0, syncing: false, offline: false });
+      setView((v) => (v.startsWith('trends') || v === 'plan' || v === 'data' ? v : 'overview'));
+      void refreshPending();
+    } catch (e) {
+      // Offline or server unreachable: stay signed in, keep the local mirror on screen.
+      setSync((s) => ({ ...s, syncing: false, offline: true }));
+      void refreshPending();
+      setToast("Couldn't reach the cloud — showing your last synced data from this device.");
+    }
+  }, [deactivateSession, refreshPending]);
+
+  // ---------- auth subscription (re-subscribes when the Supabase config changes) ----------
   useEffect(() => {
     const sb = getSupabase();
-    if (!sb) return;
+    if (!sb) {
+      setSync((s) => ({ ...s, pendingChanges: 0 }));
+      return;
+    }
     let alive = true;
-    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
-      // Defer so we never call Supabase from inside the auth callback (lock deadlock).
+    const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+      // Never call Supabase from inside the auth callback (gotrue lock deadlock): defer to a task.
       setTimeout(() => {
-        if (alive) void onSession(session);
+        if (!alive) return;
+        if (event === 'PASSWORD_RECOVERY') {
+          setAccountMode('recovery');
+          setShowAccount(true);
+        }
+        if (event === 'SIGNED_OUT') {
+          void deactivateSession();
+          setAccountMode('signin');
+          return;
+        }
+        void activateSession(session);
       }, 0);
     });
-    sb.auth.getSession().then(({ data }) => {
-      if (alive) void onSession(data.session);
+    sb.auth.getSession().then(({ data: s }) => {
+      if (alive) void activateSession(s.session);
     });
     return () => {
       alive = false;
       sub.subscription.unsubscribe();
     };
-  }, [config, onSession]);
+  }, [config, activateSession, deactivateSession]);
+
+  // ---------- reconnect when the browser comes back online ----------
+  const syncNow = useCallback(
+    async (silent = false) => {
+      const sb = getSupabase();
+      const u = userRef.current;
+      if (!sb || !u) return;
+      setSync((s) => ({ ...s, syncing: true }));
+      try {
+        const flushed = await flushOutbox(sb, u.id);
+        const cloud = await loadCloud(sb, u.id);
+        cloud.owner = u.id;
+        dataRef.current = cloud;
+        setData(cloud);
+        saveLocal(cloud).catch(() => {});
+        setSync({ lastSyncedAt: new Date().toISOString(), pendingChanges: 0, syncing: false, offline: false });
+        const n = flushCount(flushed ? (flushed.days ?? 0) + (flushed.imports ?? 0) : 0);
+        if (n) setToast(`Synced ${n} queued change${n === 1 ? '' : 's'}.`);
+        else if (!silent) setToast('Up to date.');
+      } catch (e) {
+        const out = await loadOutbox().catch(() => null);
+        setSync((s) => ({ ...s, syncing: false, offline: true, pendingChanges: outboxChanges(out) }));
+        setToast(`Sync failed: ${errMsg(e)}. Changes are still kept on this device.`);
+      }
+    },
+    [setToast],
+  );
+
+  useEffect(() => {
+    const onOnline = () => {
+      setSync((s) => ({ ...s, offline: false }));
+      if (userRef.current) void syncNow(true);
+    };
+    const onOffline = () => setSync((s) => ({ ...s, offline: true }));
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [syncNow]);
 
   const report: Report | null = useMemo(() => {
     if (!Object.keys(data.days).length) return null;
     return analyze(data.days, data.profile);
   }, [data]);
 
+  /** Writes an import to the cloud, queueing it in the outbox when that fails. */
+  const pushImportToCloud = useCallback(
+    async (days: Record<string, DayMetrics>, profile: Profile, meta: ImportMeta, rep: Report): Promise<'synced' | 'queued' | 'local'> => {
+      const sb = getSupabase();
+      const u = userRef.current;
+      if (!sb || !u) return 'local';
+      if (isOffline()) {
+        await queueOutbox({ days, profile, importMeta: meta, report: rep });
+        await refreshPending();
+        return 'queued';
+      }
+      try {
+        await saveImportCloud(sb, u.id, days, profile, meta, rep);
+        setSync((s) => ({ ...s, lastSyncedAt: new Date().toISOString(), offline: false }));
+        return 'synced';
+      } catch {
+        await queueOutbox({ days, profile, importMeta: meta, report: rep });
+        await refreshPending();
+        setSync((s) => ({ ...s, offline: true }));
+        return 'queued';
+      }
+    },
+    [refreshPending],
+  );
+
   // ---------- import ----------
   const finishImport = useCallback(
-    async (res: StreamResult, file: File, startedInCloud: boolean) => {
+    async (res: StreamResult, file: File) => {
       const cur = dataRef.current;
       const mergedDays: Record<string, DayMetrics> = { ...cur.days, ...res.days };
       const profile: Profile = { ...cur.profile };
@@ -203,6 +371,7 @@ export default function App() {
       profile.updatedAt = new Date().toISOString();
 
       const meta: ImportMeta = {
+        id: uid(),
         importedAt: new Date().toISOString(),
         fileName: file.name,
         fileBytes: res.bytes,
@@ -214,28 +383,30 @@ export default function App() {
         appVersion: APP_VERSION,
       };
       const rep = analyze(mergedDays, profile);
-      const sb = getSupabase();
+      const next: StoredData = { profile, days: mergedDays, imports: [meta, ...cur.imports], owner: userRef.current?.id ?? cur.owner, updatedAt: meta.importedAt };
+
       try {
-        if (startedInCloud && sb && user) {
-          await saveImportCloud(sb, user.id, res.days, profile, meta, rep);
-          const next: StoredData = { profile, days: mergedDays, imports: [{ ...meta, id: `local-${Date.now()}` }, ...cur.imports], updatedAt: meta.importedAt };
-          dataRef.current = next;
-          setData(next);
-        } else {
-          const next: StoredData = { profile, days: mergedDays, imports: [meta, ...cur.imports], updatedAt: meta.importedAt };
-          await saveLocal(next);
-          dataRef.current = next;
-          setData(next);
+        // 1. Always persist locally first — a cloud hiccup must never lose an import.
+        await saveLocal(next);
+        dataRef.current = next;
+        setData(next);
+
+        // 2. Then push to the account (or queue it).
+        let suffix = '';
+        if (mode === 'cloud' && userRef.current) {
+          const r = await pushImportToCloud(res.days, profile, meta, rep);
+          if (r === 'synced') suffix = ' · synced to your account';
+          else if (r === 'queued') suffix = ' · saved on this device, will sync when online';
         }
         setImp({ busy: false, progress: res.bytes, total: file.size, fileName: file.name, error: null });
-        setToast(`Imported ${res.stats.parsed.toLocaleString('en-US')} records across ${res.stats.days.toLocaleString('en-US')} days (${res.stats.workouts} workouts).`);
+        setToast(`Imported ${res.stats.parsed.toLocaleString('en-US')} records across ${res.stats.days.toLocaleString('en-US')} days (${res.stats.workouts} workouts)${suffix}.`);
         setView('overview');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (e) {
-        setImp({ busy: false, progress: res.bytes, total: file.size, fileName: file.name, error: `Parsed fine, but saving failed: ${e instanceof Error ? e.message : String(e)}` });
+        setImp({ busy: false, progress: res.bytes, total: file.size, fileName: file.name, error: `Parsed fine, but saving failed: ${errMsg(e)}` });
       }
     },
-    [user],
+    [mode, pushImportToCloud],
   );
 
   const startImport = useCallback(
@@ -257,14 +428,13 @@ export default function App() {
         setImp({ busy: false, progress: 0, total: 0, error: 'That file is over 3 GB, which is larger than any Apple Health export we support in a browser tab.' });
         return;
       }
-      const startedInCloud = mode === 'cloud' && !!user && !!getSupabase();
       setImp({ busy: true, progress: 0, total: file.size, fileName: file.name, error: null });
 
       let worker: Worker;
       try {
         worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
       } catch (e) {
-        setImp({ busy: false, progress: 0, total: file.size, error: `This browser could not start the parser worker: ${e instanceof Error ? e.message : String(e)}` });
+        setImp({ busy: false, progress: 0, total: file.size, error: `This browser could not start the parser worker: ${errMsg(e)}` });
         return;
       }
       worker.onmessage = (ev: MessageEvent) => {
@@ -289,7 +459,7 @@ export default function App() {
             });
             return;
           }
-          void finishImport(msg.result, file, startedInCloud);
+          void finishImport(msg.result, file);
         }
       };
       worker.onerror = (ev) => {
@@ -298,7 +468,7 @@ export default function App() {
       };
       worker.postMessage({ file });
     },
-    [finishImport, mode, user],
+    [finishImport],
   );
 
   const loadDemo = useCallback(
@@ -309,7 +479,7 @@ export default function App() {
         const blob = await res.blob();
         startImport(new File([blob], `demo-${kind}.xml`, { type: 'text/xml' }));
       } catch (e) {
-        setToast(`Demo file not available: ${e instanceof Error ? e.message : String(e)}. Run "npm run samples" to generate it.`);
+        setToast(`Demo file not available: ${errMsg(e)}. Run "npm run samples" to generate it.`);
       }
     },
     [startImport],
@@ -323,9 +493,13 @@ export default function App() {
       const sb = getSupabase();
       if (mode === 'cloud' && sb && user) {
         await clearCloud(sb, user.id);
+        await clearOutbox();
         const cloud = await loadCloud(sb, user.id);
+        cloud.owner = user.id;
         dataRef.current = cloud;
         setData(cloud);
+        await saveLocal(cloud);
+        setSync({ lastSyncedAt: new Date().toISOString(), pendingChanges: 0, syncing: false, offline: false });
       } else {
         await clearLocal();
         const empty: StoredData = { profile: {}, days: {}, imports: [] };
@@ -335,22 +509,31 @@ export default function App() {
       setView('overview');
       setToast('Health data deleted.');
     } catch (e) {
-      setToast(`Delete failed: ${e instanceof Error ? e.message : String(e)}`);
+      setToast(`Delete failed: ${errMsg(e)}`);
     }
   };
 
   const saveProfile = async (p: Profile) => {
     const cur = dataRef.current;
-    const next = { ...cur, profile: p };
-    if (mode === 'cloud') {
-      const sb = getSupabase();
-      if (sb && user) await saveProfileCloud(sb, user.id, p);
-    }
+    const next = { ...cur, profile: p, owner: userRef.current?.id ?? cur.owner };
     await saveLocal(next);
     dataRef.current = next;
     setData(next);
+    if (mode === 'cloud') {
+      const sb = getSupabase();
+      if (sb && userRef.current) {
+        try {
+          await saveProfileCloud(sb, userRef.current.id, p);
+          setSync((s) => ({ ...s, lastSyncedAt: new Date().toISOString() }));
+        } catch {
+          await queueOutbox({ profile: p });
+          await refreshPending();
+        }
+      }
+    }
   };
 
+  // ---------- Supabase connection (Settings) ----------
   const saveConfig = (cfg: SupabaseConfig | null) => {
     setSupabaseConfig(cfg);
     setConfigState(cfg);
@@ -359,27 +542,124 @@ export default function App() {
       setUser(null);
       setMode('local');
       setToast('Disconnected from Supabase. Running in local mode.');
+      void loadLocal().then((l) => {
+        dataRef.current = l;
+        setData(l);
+      });
     } else {
       setToast('Supabase connected.');
     }
   };
 
-  const signIn = async (email: string, pw: string, create: boolean): Promise<string | null> => {
-    const sb = getSupabase();
-    if (!sb) return 'Connect Supabase first.';
-    if (create) {
-      const { data: d, error } = await sb.auth.signUp({ email, password: pw });
-      if (error) return error.message;
-      if (!d.session) return 'Account created. Check your email for the confirmation link, then sign in here.';
-      return null;
+  // ---------- account actions ----------
+  const openAccount = () => {
+    if (!config) {
+      setShowSettings(true);
+      return;
     }
-    const { error } = await sb.auth.signInWithPassword({ email, password: pw });
-    return error ? error.message : null;
+    setAccountMode('signin');
+    setShowAccount(true);
   };
 
-  const signOut = async () => {
+  const signInEmail = async (email: string, pw: string): Promise<AuthReply> => {
     const sb = getSupabase();
-    if (sb) await sb.auth.signOut();
+    if (!sb) return { ok: false, message: 'Cloud accounts are not configured.' };
+    const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+    if (error) return friendlyAuthError(error.message);
+    return { ok: true };
+  };
+
+  const signUpEmail = async (email: string, pw: string): Promise<AuthReply> => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, message: 'Cloud accounts are not configured.' };
+    const { data: d, error } = await sb.auth.signUp({ email, password: pw });
+    if (error) return friendlyAuthError(error.message);
+    if (!d.session) {
+      return { ok: true, confirmationPending: true, message: 'Account created. Check your email for the confirmation link, then sign in here.' };
+    }
+    return { ok: true };
+  };
+
+  const resendConfirm = async (email: string): Promise<AuthReply> => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, message: 'Cloud accounts are not configured.' };
+    const { error } = await sb.auth.resend({ type: 'signup', email });
+    if (error) return friendlyAuthError(error.message);
+    return { ok: true, message: 'Confirmation email sent again. Check your inbox and spam folder.' };
+  };
+
+  const forgotPassword = async (email: string): Promise<AuthReply> => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, message: 'Cloud accounts are not configured.' };
+    const redirectTo = `${window.location.origin}${window.location.pathname}`;
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) return friendlyAuthError(error.message);
+    return { ok: true };
+  };
+
+  const setNewPassword = async (pw: string): Promise<AuthReply> => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, message: 'Cloud accounts are not configured.' };
+    const { error } = await sb.auth.updateUser({ password: pw });
+    if (error) return friendlyAuthError(error.message);
+    setToast('Password updated — you are signed in.');
+    return { ok: true };
+  };
+
+  const signOutApp = async () => {
+    const sb = getSupabase();
+    if (!sb) return;
+    await sb.auth.signOut();
+    setShowAccount(false);
+    setToast('Signed out. Your data on this device stays in local mode.');
+  };
+
+  const deleteAccountData = async (): Promise<AuthReply> => {
+    const sb = getSupabase();
+    const u = userRef.current;
+    if (!sb || !u) return { ok: false, message: 'Not signed in.' };
+    try {
+      await clearCloud(sb, u.id);
+      await clearOutbox();
+      await clearLocal();
+      const empty: StoredData = { profile: {}, days: {}, imports: [] };
+      dataRef.current = empty;
+      setData(empty);
+      setSync((s) => ({ ...s, lastSyncedAt: new Date().toISOString(), pendingChanges: 0 }));
+      setView('overview');
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, message: `Delete failed: ${errMsg(e)}` };
+    }
+  };
+
+  const deleteAccount = async (): Promise<AuthReply> => {
+    const sb = getSupabase();
+    if (!sb) return { ok: false, message: 'Not signed in.' };
+    try {
+      await deleteAccountCloud(sb);
+    } catch (e) {
+      const m = errMsg(e);
+      return { ok: false, message: `Could not delete the account: ${m}` };
+    }
+    try {
+      await sb.auth.signOut();
+    } catch {
+      /* session is already invalid once the user is gone */
+    }
+    await clearOutbox();
+    await clearLocal();
+    handledUser.current = null;
+    setUser(null);
+    setMode('local');
+    const empty: StoredData = { profile: {}, days: {}, imports: [] };
+    dataRef.current = empty;
+    setData(empty);
+    setSync({ pendingChanges: 0, syncing: false, offline: false });
+    setShowAccount(false);
+    setView('overview');
+    setToast('Account and all its data were deleted.');
+    return { ok: true };
   };
 
   const goTab = useCallback((id: Tab) => {
@@ -391,8 +671,12 @@ export default function App() {
     }
   }, []);
 
+  const emailHandle = user?.email?.split('@')[0] ?? 'account';
+  const shortHandle = emailHandle.length > 14 ? `${emailHandle.slice(0, 13)}…` : emailHandle;
   const hasData = Object.keys(data.days).length > 0 && !!report;
   const tab: Tab = (TABS.find((t) => t.id === view || (t.id === 'trends' && view.startsWith('trends')))?.id ?? 'overview') as Tab;
+  const dayKeys = Object.keys(data.days).sort();
+  const cloudStats = { days: dayKeys.length, firstDay: dayKeys[0], lastDay: dayKeys[dayKeys.length - 1] };
 
   if (!ready) {
     return (
@@ -412,7 +696,11 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <button className="brand" onClick={() => setView('overview')} aria-label="FitBeast home">
-            <span className="brand-mark"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.6 1.8 3.6 13.9h6.3L8.4 22.2l11-13.1h-6.5z"/></svg></span>
+            <span className="brand-mark">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M13.6 1.8 3.6 13.9h6.3L8.4 22.2l11-13.1h-6.5z" />
+              </svg>
+            </span>
             <span className="brand-word">
               Fit<span>Beast</span>
             </span>
@@ -429,10 +717,23 @@ export default function App() {
           )}
 
           <div className="top-right">
-            <span className={`mode-badge ${mode === 'cloud' ? 'cloud' : ''}`} title={mode === 'cloud' ? 'Synced to your Supabase project' : 'Data stays in this browser'}>
+            <button
+              className={`mode-badge ${mode === 'cloud' ? 'cloud' : ''} ${sync.pendingChanges > 0 ? 'pending' : ''} ${user && sync.offline ? 'offline' : ''}`}
+              onClick={() => (config ? openAccount() : setShowSettings(true))}
+              title={
+                mode === 'cloud'
+                  ? sync.offline
+                    ? 'Signed in — offline, showing data saved on this device'
+                    : `Synced to your account${sync.lastSyncedAt ? ` · last sync ${new Date(sync.lastSyncedAt).toLocaleTimeString()}` : ''}`
+                  : config
+                    ? 'Sign in to sync across devices'
+                    : 'Data stays in this browser'
+              }
+              aria-label={mode === 'cloud' ? 'Account and sync' : config ? 'Sign in or create account' : 'Local mode settings'}
+            >
               <i />
-              {mode === 'cloud' ? user?.email?.split('@')[0] ?? 'cloud' : 'local'}
-            </span>
+              {mode === 'cloud' ? shortHandle : config ? 'sign in' : 'local'}
+            </button>
             <button className="icon-btn settings-btn" onClick={() => setShowSettings(true)} aria-label="Settings">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="3" />
@@ -470,13 +771,24 @@ export default function App() {
                 </div>
                 <div className="point">
                   <strong>Private by default</strong>
-                  <span>Parsing happens in a browser worker. Local mode uploads nothing; cloud mode (optional, your own Supabase) stores only per-day summaries behind row-level security.</span>
+                  <span>Parsing happens in a browser worker. Local mode uploads nothing; with a free account only per-day summaries sync, never the raw export file.</span>
                 </div>
               </div>
             </section>
 
             <section className="card import-card">
               <ImportDrop onFile={startImport} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} error={imp.error} />
+              {config && !user && (
+                <div className="account-cta">
+                  <div>
+                    <strong>Use it on more than one device?</strong>
+                    <span>Create a free account — your summaries, profile and reports follow you to any browser.</span>
+                  </div>
+                  <button className="ghost-btn" onClick={openAccount}>
+                    Sign in or create account
+                  </button>
+                </div>
+              )}
               <div className="demo-row">
                 <span className="muted small">No export handy? See what a report looks like with a synthetic sample:</span>
                 <div className="demo-buttons">
@@ -519,7 +831,17 @@ export default function App() {
         ) : tab === 'plan' ? (
           <PlanView report={report} />
         ) : (
-          <DataView data={data} mode={mode} email={user?.email} imp={imp} onFile={startImport} onClear={clearAll} onGoSettings={() => setShowSettings(true)} />
+          <DataView
+            data={data}
+            mode={mode}
+            email={user?.email}
+            pendingChanges={sync.pendingChanges}
+            imp={imp}
+            onFile={startImport}
+            onClear={clearAll}
+            onGoSettings={() => setShowSettings(true)}
+            onGoAccount={config ? openAccount : () => setShowSettings(true)}
+          />
         )}
       </main>
 
@@ -547,11 +869,38 @@ export default function App() {
           config={config}
           onSaveConfig={saveConfig}
           userEmail={user?.email}
-          onSignIn={signIn}
-          onSignOut={signOut}
+          onOpenAccount={() => {
+            setShowSettings(false);
+            openAccount();
+          }}
           profile={data.profile}
           onSaveProfile={saveProfile}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showAccount && (
+        <AccountView
+          mode={accountMode}
+          setMode={setAccountMode}
+          userEmail={user?.email}
+          hasConfig={!!config}
+          sync={sync}
+          cloudStats={cloudStats}
+          onSignIn={signInEmail}
+          onSignUp={signUpEmail}
+          onResend={resendConfirm}
+          onForgot={forgotPassword}
+          onUpdatePassword={setNewPassword}
+          onSignOut={signOutApp}
+          onSyncNow={() => void syncNow(false)}
+          onDeleteData={deleteAccountData}
+          onDeleteAccount={deleteAccount}
+          onOpenSettings={() => {
+            setShowAccount(false);
+            setShowSettings(true);
+          }}
+          onClose={() => setShowAccount(false)}
         />
       )}
 
@@ -562,4 +911,8 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function flushCount(n: number): number {
+  return n > 0 ? n : 0;
 }

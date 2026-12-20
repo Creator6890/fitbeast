@@ -9,18 +9,22 @@ export default function DataView({
   data,
   mode,
   email,
+  pendingChanges = 0,
   imp,
   onFile,
   onClear,
   onGoSettings,
+  onGoAccount,
 }: {
   data: StoredData;
   mode: 'local' | 'cloud';
   email?: string;
+  pendingChanges?: number;
   imp: ImportState;
   onFile: (f: File) => void;
   onClear: () => void;
   onGoSettings: () => void;
+  onGoAccount: () => void;
 }) {
   const days = Object.keys(data.days).sort();
   const lastImport = data.imports[0];
@@ -33,7 +37,9 @@ export default function DataView({
             <h2>Import Apple Health data</h2>
             <p>Re-importing a newer export merges it in: days present in both are replaced by the newer values.</p>
           </div>
-          <span className={`mode-badge ${mode === 'cloud' ? 'cloud' : ''}`}>{mode === 'cloud' ? `Synced · ${email ?? 'account'}` : 'On this device only'}</span>
+          <span className={`mode-badge ${mode === 'cloud' ? 'cloud' : ''} ${pendingChanges > 0 ? 'pending' : ''}`}>
+            {mode === 'cloud' ? `Synced · ${email ?? 'account'}` : 'On this device only'}
+          </span>
         </div>
         <ImportDrop onFile={onFile} busy={imp.busy} progress={imp.progress} total={imp.total} fileName={imp.fileName} error={imp.error} />
       </section>
@@ -59,18 +65,30 @@ export default function DataView({
           </div>
           <div className="kv">
             <span>Storage</span>
-            <strong>{mode === 'cloud' ? 'Supabase (row-level secured)' : 'IndexedDB on this browser'}</strong>
+            <strong>{mode === 'cloud' ? 'Supabase account + local mirror' : 'IndexedDB on this browser'}</strong>
           </div>
-          {mode === 'local' && (
-            <p className="muted small">
-              Local mode keeps the parsed daily summaries in this browser only. Connect Supabase in Settings to sync across devices
-              {email ? '' : ''}; until then nothing has left this device.
-            </p>
+          {pendingChanges > 0 && (
+            <div className="kv">
+              <span>Waiting to sync</span>
+              <strong>
+                {pendingChanges} change{pendingChanges === 1 ? '' : 's'}
+              </strong>
+            </div>
           )}
           {mode === 'local' && (
-            <button className="ghost-btn" onClick={onGoSettings}>
-              Connect cloud sync →
-            </button>
+            <>
+              <p className="muted small">
+                Local mode keeps the parsed daily summaries in this browser only — nothing has left this device. Sign in to sync the same data to every device you use.
+              </p>
+              <div className="row-actions">
+                <button className="solid-btn" onClick={onGoAccount}>
+                  Sign in or create account
+                </button>
+                <button className="ghost-btn" onClick={onGoSettings}>
+                  Cloud settings
+                </button>
+              </div>
+            </>
           )}
         </section>
 
@@ -125,7 +143,7 @@ export default function DataView({
           <h3>Delete health data</h3>
           <p className="muted">
             {mode === 'cloud'
-              ? 'Removes every daily summary, import record and report snapshot stored under your account. Your login stays.'
+              ? 'Removes every daily summary, import record and report snapshot stored under your account (and the copy on this device). Your login stays.'
               : 'Removes the parsed data from this browser.'}{' '}
             Export again from Apple Health if you change your mind.
           </p>

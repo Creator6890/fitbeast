@@ -100,15 +100,19 @@ Alternatives (same build):
 - **Cloudflare Pages:** build command `npm run build`, output directory `dist`, env `VITE_BASE=/` (or leave empty for root). Free, global CDN.
 - **Vercel / Netlify:** framework Vite, build `npm run build`, output `dist`.
 
-### Optional: Supabase cloud sync (free tier)
+### Accounts & persistence (Supabase free tier)
 
-1. Create a project at <https://supabase.com/dashboard> (free tier: 500 MB database — daily JSONB rollups are a few KB per day, so years of data are tiny).
-2. **SQL Editor → New query** → paste [`supabase/schema.sql`](supabase/schema.sql) → **Run**. It is idempotent and creates `profiles`, `health_imports`, `daily_metrics`, `reports`, RLS policies, grants and a signup trigger.
-3. **Project Settings → API** → copy the **Project URL** and the **anon / publishable key** (never the `service_role` key).
-4. In FitBeast: **Settings → Cloud sync** → paste both → **Connect Supabase** → **Create account**.
-5. Optional: **Authentication → Providers → Email → Confirm email = off** if you want instant sign-up on your own project.
+**The hosted app ships pre-connected**: the deployed build embeds a free Supabase project (Mumbai region) via GitHub Actions repo variables `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`, so visitors can create an account straight away. Local mode still works without one.
 
-You can also bake the connection into a deployment with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` build env vars; anything pasted in Settings overrides them at runtime.
+- **Account sheet** (tap the badge in the header or the onboarding CTA): sign in / create account, forgot-password email link, resend-confirmation when a project still requires email verification, and a signed-in panel with sync status (Synced / Syncing / Offline / N changes pending), last-sync time, days stored, Sync now, Sign out.
+- **Session** persists in `localStorage` via supabase-js (survives reloads and browser restarts until sign out). A password-recovery link opens the app straight into a “Set a new password” sheet (`PASSWORD_RECOVERY` auth event).
+- **Local-first writes:** every import and profile edit is saved to IndexedDB *before* the network call. If the cloud write fails (offline, server down), the change goes to an **outbox** in IndexedDB and a toast says "saved on this device, will sync when online". The outbox flushes automatically when the browser fires `online`, on `Sync now`, and on the next sign-in. Import rows and report snapshots use client-generated UUIDs with `onConflict: ignore-duplicates`, so retries never duplicate history. Days are upserted on `(user_id, day)`.
+- **Multi-device merge:** on sign-in the app loads the cloud copy, then uploads local-only days (first sign-in on a device) without overwriting cloud days. A local mirror that belongs to a *different* account is never merged (the mirror stores its `owner`), so two people sharing a browser never see each other's data, and after sign-out the device keeps a local-mode copy of the last synced account.
+- **Delete health data** (Data tab or account sheet) clears `daily_metrics`, `health_imports` and `reports` for the signed-in user; **Delete account** calls the `delete_my_account()` RPC, which removes the `auth.users` row and cascades every health table.
+- **Project auth settings used:** `mailer_autoconfirm = true` (instant sign-up, no SMTP needed), `site_url` and redirect allow-list set to the GitHub Pages URL + localhost dev ports.
+- **Use your own project instead:** create a project at <https://supabase.com/dashboard>, run [`supabase/schema.sql`](supabase/schema.sql) in the SQL Editor (idempotent: tables, RLS, grants, signup trigger, `delete_my_account()`), then either paste the Project URL + anon/publishable key in **Settings → Cloud sync** (overrides the baked config at runtime) or set `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` at build time. For local dev put them in `.env.local` (gitignored).
+
+Full step-by-step for creating a fresh project from scratch (own account) — create project, run schema SQL, copy URL + anon key, paste in Settings, optionally turn off **Confirm email** under Authentication → Providers → Email.
 
 ### Security model
 
@@ -152,6 +156,8 @@ tests/                      Vitest: parser + engine (28 tests)
 | `daily_metrics` | `(user_id, day)` | the aggregated `DayMetrics` JSONB for one day |
 | `reports` | `id` | report snapshots (score + payload) for history |
 
+RPC: `delete_my_account()` (security definer, `auth.uid()`-scoped) deletes the caller's `auth.users` row; all four tables cascade. Verified with `supabase/rls_test.sh`.
+
 ---
 
 ## Reference sources
@@ -178,7 +184,9 @@ tests/                      Vitest: parser + engine (28 tests)
 - WebKit (Safari engine, Playwright): a real 409 MB / 1.05 M-record `export.xml` imported through the file input in 1.5 s with progress UI; Overview, Trends and Plan render; IndexedDB persists across reload; no JS errors.
 - Mobile (WebKit, iPhone 14 Pro viewport + touch): zero horizontal overflow on all tabs, bottom tab bar shown / desktop tabs hidden, all interactive controls ≥ 40px, Settings sheet scrolls internally, chart renders 347×220 at 1:1 with legible axis labels, tap-tooltip pins and auto-hides, last content sits 94px above the tab bar at max scroll, inputs 16px (select 46px), onboarding CTA visible without scrolling. Desktop (1280×900) re-checked: tab pill nav intact, hero grid balanced, chart 721×260.
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
-- SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 28 RLS/schema checks — all pass; adding a permissive policy makes the isolation check fail (mutation test).
+- SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 33 RLS/schema checks — all pass (incl. cross-user reads/writes, anon denial, signup trigger, self-service `delete_my_account()` cascade); adding a permissive policy makes the isolation check fail (mutation test).
+- Live backend (the real Supabase project, over REST with the publishable key): 20 checks — signup returns a session, profiles trigger fires, upsert replaces a day, a second user reads 0 of the first user's rows, cross-user inserts/patch are refused (403 / 0 rows), anon is denied (401).
+- Accounts E2E in WebKit against the built app (42 checks): sign-up → import → cloud rows verified in Postgres → reload keeps session without duplicating imports → wrong-password and forgot-password flows → second device sign-in sees the same 120 days → second account starts empty and is isolated → back to first account → **offline import queues in the outbox and flushes on reconnect** → delete account removes auth user + cascades data → no JS errors.
 
 ## Known limitations
 

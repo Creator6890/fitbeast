@@ -6,23 +6,16 @@ interface Props {
   config: SupabaseConfig | null;
   onSaveConfig: (c: SupabaseConfig | null) => void;
   userEmail?: string;
-  onSignIn: (email: string, password: string, create: boolean) => Promise<string | null>;
-  onSignOut: () => void;
+  onOpenAccount: () => void;
   profile: Profile;
   onSaveProfile: (p: Profile) => Promise<void>;
   onClose: () => void;
 }
 
-export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn, onSignOut, profile, onSaveProfile, onClose }: Props) {
+export default function SettingsView({ config, onSaveConfig, userEmail, onOpenAccount, profile, onSaveProfile, onClose }: Props) {
   const [url, setUrl] = useState(config?.url ?? '');
   const [key, setKey] = useState(config?.anonKey ?? '');
   const [cfgErr, setCfgErr] = useState<string | null>(null);
-
-  const [mode, setMode] = useState<'in' | 'up'>('in');
-  const [email, setEmail] = useState('');
-  const [pw, setPw] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authMsg, setAuthMsg] = useState<string | null>(null);
 
   const [sex, setSex] = useState<Profile['sex'] | ''>(profile.sex ?? '');
   const [dob, setDob] = useState(profile.birthDate ?? '');
@@ -36,29 +29,12 @@ export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn
       setCfgErr('Use the Project URL from Supabase → Project Settings → API, e.g. https://abcdefgh.supabase.co');
       return;
     }
-    if (k.length < 30 || !k.startsWith('eyJ') && !k.startsWith('sb_publishable_')) {
+    if (k.length < 30 || (!k.startsWith('eyJ') && !k.startsWith('sb_publishable_'))) {
       setCfgErr('That does not look like the anon/public key (starts with "eyJ" for legacy keys or "sb_publishable_").');
       return;
     }
     setCfgErr(null);
     onSaveConfig({ url: u, anonKey: k });
-  };
-
-  const submitAuth = async () => {
-    if (!email.trim() || pw.length < 6) {
-      setAuthMsg('Enter your email and a password of at least 6 characters.');
-      return;
-    }
-    setAuthBusy(true);
-    setAuthMsg(null);
-    try {
-      const msg = await onSignIn(email.trim(), pw, mode === 'up');
-      setAuthMsg(msg ?? null);
-    } catch (e) {
-      setAuthMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAuthBusy(false);
-    }
   };
 
   const submitProfile = async () => {
@@ -95,9 +71,13 @@ export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn
                   <span className="mono">{config.url}</span>
                 </div>
                 <p className="muted small">
-                  Connected. Accounts and data live in your own Supabase project with row-level security — each signed-in user can only read and write their own rows.
+                  Connected. Accounts and data live in the Supabase project with row-level security — each signed-in user can only read and write their own rows. This
+                  app ships pre-connected; you only need to touch this if you want to use a different Supabase project.
                 </p>
                 <div className="row-actions">
+                  <button className="ghost-btn" onClick={onOpenAccount}>
+                    Account &amp; sync
+                  </button>
                   <button
                     className="ghost-btn"
                     onClick={() => {
@@ -113,8 +93,8 @@ export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn
             ) : (
               <>
                 <p className="muted small">
-                  Optional but recommended: with a Supabase project your reports sync across devices. Without it the app is fully functional in local mode — everything
-                  stays in this browser. Setup takes about three minutes:
+                  Optional: with a Supabase project your reports sync across devices. Without it the app is fully functional in local mode — everything stays in this
+                  browser. Setup takes about three minutes:
                 </p>
                 <ol className="howto">
                   <li>
@@ -146,54 +126,21 @@ export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn
 
           {/* Account */}
           <section className="settings-section">
-            <h3>Account</h3>
+            <h3>Account &amp; sync</h3>
             {!config ? (
               <p className="muted small">Connect Supabase above to enable sign-in and sync. Local mode needs no account.</p>
-            ) : userEmail ? (
-              <>
-                <div className="kv">
-                  <span>Signed in as</span>
-                  <strong>{userEmail}</strong>
-                </div>
-                <div className="row-actions">
-                  <button className="ghost-btn" onClick={onSignOut}>
-                    Sign out
-                  </button>
-                </div>
-              </>
             ) : (
               <>
-                <div className="seg">
-                  <button className={mode === 'in' ? 'active' : ''} onClick={() => setMode('in')}>
-                    Sign in
+                <div className="kv">
+                  <span>Status</span>
+                  <strong>{userEmail ? `Signed in as ${userEmail}` : 'Not signed in — using local mode'}</strong>
+                </div>
+                <div className="row-actions">
+                  <button className="solid-btn" onClick={onOpenAccount}>
+                    {userEmail ? 'Manage account & sync' : 'Sign in or create account'}
                   </button>
-                  <button className={mode === 'up' ? 'active' : ''} onClick={() => setMode('up')}>
-                    Create account
-                  </button>
                 </div>
-                <div className="field">
-                  <label>Email</label>
-                  <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoComplete="email" placeholder="you@example.com" />
-                </div>
-                <div className="field">
-                  <label>Password</label>
-                  <input
-                    value={pw}
-                    onChange={(e) => setPw(e.target.value)}
-                    type="password"
-                    autoComplete={mode === 'up' ? 'new-password' : 'current-password'}
-                    placeholder="At least 6 characters"
-                    onKeyDown={(e) => e.key === 'Enter' && submitAuth()}
-                  />
-                </div>
-                {authMsg && <div className="form-info">{authMsg}</div>}
-                <button className="solid-btn" disabled={authBusy} onClick={submitAuth}>
-                  {authBusy ? 'Working…' : mode === 'up' ? 'Create account' : 'Sign in'}
-                </button>
-                <p className="muted small">
-                  New accounts may ask you to confirm your email (check the inbox). If your Supabase project has <strong>Confirm email</strong> turned off under Authentication
-                  → Providers → Email, you are signed in immediately. Any data you imported in local mode is uploaded to your account automatically on first sign-in.
-                </p>
+                <p className="muted small">Accounts sync daily summaries, profile and report snapshots across devices. Forgot password, delete account and sync controls live there.</p>
               </>
             )}
           </section>
@@ -232,9 +179,9 @@ export default function SettingsView({ config, onSaveConfig, userEmail, onSignIn
           <section className="settings-section">
             <h3>Privacy</h3>
             <p className="muted small">
-              Parsing happens in your browser. In local mode your health data never touches a server. In cloud mode only the per-day summaries, profile and report
-              snapshots are stored in your own Supabase project; the raw export file is never uploaded. The anon key in this app is designed to be public — row-level
-              security is what protects your rows.
+              Parsing happens in your browser. In local mode your health data never touches a server. With an account, only the per-day summaries, profile and report
+              snapshots are stored in the Supabase project; the raw export file is never uploaded. The anon/publishable key in this app is designed to be public —
+              row-level security is what protects your rows.
             </p>
           </section>
         </div>
