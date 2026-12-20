@@ -612,20 +612,45 @@ export interface StreamResult extends RawParseResult {
   bytes: number;
 }
 
-/** Parse an export from a streaming text source (File.stream() in the browser). */
-export async function parseHealthStream(
-  stream: AsyncIterable<string>,
-  onProgress?: (bytesRead: number) => void,
+function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
+  // Older Safari: fall back to FileReader.
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result as ArrayBuffer);
+    fr.onerror = () => reject(fr.error || new Error('Could not read file slice'));
+    fr.readAsArrayBuffer(blob);
+  });
+}
+
+/**
+ * Parse an export File/Blob by reading fixed-size byte slices and decoding with a streaming
+ * TextDecoder. Deliberately avoids File.stream(), TextDecoderStream and `for await` over a
+ * ReadableStream: Safari's ReadableStream is not async-iterable in workers, which broke imports
+ * there with "undefined is not a function (near '...e of l...')".
+ */
+export async function parseHealthFile(
+  file: { size: number; slice(start?: number, end?: number): Blob },
+  onProgress?: (bytesRead: number, total: number) => void,
+  chunkSize = 8 * 1024 * 1024,
 ): Promise<StreamResult> {
+  const total = file.size;
   const agg = new HealthAggregator();
-  let bytes = 0;
-  for await (const chunk of stream) {
-    bytes += typeof chunk === 'string' ? new Blob([chunk]).size : (chunk as Uint8Array).byteLength;
-    agg.feed(chunk);
-    onProgress?.(bytes);
+  const decoder = new TextDecoder('utf-8');
+  let lastReport = 0;
+  for (let pos = 0; pos < total; pos += chunkSize) {
+    const end = Math.min(total, pos + chunkSize);
+    const buf = await blobToArrayBuffer(file.slice(pos, end));
+    agg.feed(decoder.decode(buf, { stream: true }));
+    const now = Date.now();
+    if (onProgress && (now - lastReport > 100 || end >= total)) {
+      lastReport = now;
+      onProgress(end, total);
+    }
   }
+  agg.feed(decoder.decode()); // flush multi-byte remainder
   const res = agg.finish();
-  return { ...res, bytes };
+  return { ...res, bytes: total };
 }
 
 /** Parse from one complete string (tests, small files). */

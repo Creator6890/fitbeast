@@ -240,11 +240,12 @@ export default function App() {
         const msg = ev.data as
           | { type: 'progress'; bytesRead: number; total: number }
           | { type: 'done'; result: StreamResult }
-          | { type: 'error'; message: string };
+          | { type: 'error'; message: string; stack?: string };
         if (msg.type === 'progress') {
           setImp((p) => ({ ...p, progress: msg.bytesRead, total: msg.total || p.total }));
         } else if (msg.type === 'error') {
           worker.terminate();
+          console.error('[fitbeast] parser error:', msg.message, msg.stack ?? '');
           setImp((p) => ({ ...p, busy: false, error: `Could not parse the file: ${msg.message}` }));
         } else if (msg.type === 'done') {
           worker.terminate();

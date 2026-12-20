@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { HealthAggregator, parseHealthXml } from '../src/lib/parser';
+import { HealthAggregator, parseHealthFile, parseHealthXml } from '../src/lib/parser';
 
 const read = (f: string) => readFileSync(new URL(`../samples/${f}`, import.meta.url), 'utf8');
 
@@ -127,5 +127,52 @@ describe('parser: units and conversions', () => {
     const rr = parseHealthXml(y);
     expect(rr.stats.skipped).toBe(1);
     expect(Object.keys(rr.days)).toHaveLength(0);
+  });
+});
+
+
+describe('parser: file-slice path (Safari-safe, no Streams API)', () => {
+  const xml = read('sample-healthy.xml');
+  const bytes = new TextEncoder().encode(xml);
+  const fileLike = (b: Uint8Array) => ({
+    size: b.length,
+    slice: (start = 0, end = b.length) => new Blob([b.slice(start, end)]),
+  });
+
+  it('parses an object exposing only size + slice(), with no stream() or async iterator', async () => {
+    const f = fileLike(bytes);
+    expect((f as unknown as { stream?: unknown }).stream).toBeUndefined();
+    const res = await parseHealthFile(f, undefined, 7777);
+    const whole = parseHealthXml(xml);
+    expect(JSON.stringify(res.days)).toBe(JSON.stringify(whole.days));
+    expect(res.bytes).toBe(bytes.length);
+    expect(res.stats.days).toBe(120);
+    expect(res.days['2026-12-19'].sleepAsleepMin).toBe(437);
+  });
+
+  it('decodes multi-byte UTF-8 split across tiny slices', async () => {
+    const text = xml.replace('sourceName="Apple Watch"', 'sourceName="Apple Watch ⌚ 東京 — Akshay’s"');
+    const b = new TextEncoder().encode(text);
+    const res = await parseHealthFile(fileLike(b), undefined, 7); // 7 bytes per slice splits multi-byte chars
+    const whole = parseHealthXml(text);
+    expect(JSON.stringify(res.days)).toBe(JSON.stringify(whole.days));
+    expect(res.stats.days).toBe(120);
+  });
+
+  it('reports progress ending exactly at the total size', async () => {
+    const seen: number[] = [];
+    await parseHealthFile(fileLike(bytes), (read, total) => {
+      expect(total).toBe(bytes.length);
+      seen.push(read);
+    }, 500_000);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[seen.length - 1]).toBe(bytes.length);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1]);
+  });
+
+  it('handles an empty file without throwing', async () => {
+    const res = await parseHealthFile(fileLike(new Uint8Array(0)));
+    expect(res.stats.parsed).toBe(0);
+    expect(res.bytes).toBe(0);
   });
 });

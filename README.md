@@ -14,7 +14,7 @@
 
 ### 1. Streaming parser for real exports (100 MB – 1 GB)
 
-- Reads `export.xml` incrementally in a Web Worker (`file.stream()` → `HealthAggregator`), keeping only per-day aggregates in memory. Measured on this machine: **43 MB / 179k records in ~0.27 s** in Node; expect ~3–5 s for a 500 MB export in a browser tab, with a progress bar.
+- Reads `export.xml` in a Web Worker as fixed-size byte slices (`Blob.slice()` + `arrayBuffer()` + streaming `TextDecoder`, no Streams API — Safari-safe), keeping only per-day aggregates in memory. Measured: **43 MB / 179k records in 0.27 s** in Node and **409 MB / 1.05 M records in 1.5 s in WebKit** (Safari engine), with a progress bar; memory use stays flat apart from the daily aggregates.
 - Aggregates ~45 HealthKit quantity types and categories: heart rate, resting HR, HRV, step count, walking/running distance, active/basal energy, exercise minutes, stand hours, flights, VO₂max, SpO₂, respiratory rate, sleep stages, blood pressure, blood glucose, body mass/body fat/lean mass/waist, walking steadiness, gait metrics, daylight, audio exposure, wrist temperature, breathing disturbances, AFib burden, and clinical event notifications (irregular rhythm, high/low HR, AFib, falls).
 - **Multi-device dedupe:** iPhone and Watch record overlapping step/energy totals. When more than one source writes an additive metric on a day, the parser takes the per-hour maximum across sources and sums hours — instead of double counting.
 - **Sleep nights** are attributed to the wake-up day; naps are tracked separately; in-bed, asleep, deep/core/REM, awake, bedtime and wake time are all kept.
@@ -64,7 +64,7 @@ Each flag carries the numbers that triggered it, what to do about it, and a cita
 npm install
 npm run samples     # generates synthetic demo exports in samples/ and public/samples/
 npm run dev         # http://localhost:5173
-npm test            # 24 parser + engine tests
+npm test            # 28 parser + engine tests
 npm run build       # samples + type-check + production build to dist/
 npm run preview     # serve dist on http://localhost:4173
 ```
@@ -123,7 +123,7 @@ src/
   styles.css                design system (dark, lime accent), responsive
 supabase/schema.sql         tables + RLS + trigger (run once)
 scripts/make-sample.mjs     synthetic export.xml generator (--profile=healthy|risk --days=N)
-tests/                      Vitest: parser + engine (24 tests)
+tests/                      Vitest: parser + engine (28 tests)
 .github/workflows/deploy.yml
 ```
 
@@ -157,8 +157,9 @@ tests/                      Vitest: parser + engine (24 tests)
 
 ## Verification done
 
-- `npm test`: 24 tests pass — parser rollups, source dedupe, unit conversions, chunk-boundary/CRLF handling, healthy vs concerning profiles, edge cases and false-positive guards.
-- Browser E2E: demo import, real `export.xml` upload through the file input, `.zip` rejection, all four tabs, plan checkbox persistence, settings modal, mobile 390 px layout with no horizontal overflow.
+- `npm test`: 28 tests pass — parser rollups, source dedupe, unit conversions, chunk-boundary/CRLF handling, the Safari-safe slice reader (File-like object without `stream()`/async iteration, multi-byte UTF-8 split across 7-byte slices, progress, empty file), healthy vs concerning profiles, edge cases and false-positive guards.
+- Browser E2E (Chromium): demo import, real `export.xml` upload through the file input, `.zip` rejection, all four tabs, plan checkbox persistence, settings modal, mobile 390 px layout with no horizontal overflow.
+- WebKit (Safari engine, Playwright): a real 409 MB / 1.05 M-record `export.xml` imported through the file input in 1.5 s with progress UI; Overview, Trends and Plan render; IndexedDB persists across reload; no JS errors.
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
 - SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 28 RLS/schema checks — all pass; adding a permissive policy makes the isolation check fail (mutation test).
 
