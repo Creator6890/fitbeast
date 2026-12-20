@@ -121,7 +121,7 @@ export async function clearLocal(): Promise<void> {
 }
 
 // ---------- cloud (Supabase) ----------
-const CHUNK = 400;
+const CHUNK = 250; // rows per daily_metrics upsert request
 
 export async function loadCloud(sb: SupabaseClient, userId: string): Promise<StoredData> {
   const { data: prof } = await sb.from('profiles').select('sex, birth_date, height_cm').eq('id', userId).maybeSingle();

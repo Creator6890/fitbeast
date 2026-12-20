@@ -160,7 +160,7 @@ tests/                      Vitest: parser + engine (24 tests)
 - `npm test`: 24 tests pass — parser rollups, source dedupe, unit conversions, chunk-boundary/CRLF handling, healthy vs concerning profiles, edge cases and false-positive guards.
 - Browser E2E: demo import, real `export.xml` upload through the file input, `.zip` rejection, all four tabs, plan checkbox persistence, settings modal, mobile 390 px layout with no horizontal overflow.
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
-- SQL: 28/28 RLS and schema checks pass on PostgreSQL 16 (see above).
+- SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 28 RLS/schema checks — all pass; adding a permissive policy makes the isolation check fail (mutation test).
 
 ## Known limitations
 
