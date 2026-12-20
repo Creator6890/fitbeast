@@ -28,11 +28,12 @@ import Overview from './components/Overview';
 import Trends from './components/Trends';
 import PlanView from './components/PlanView';
 import DataView from './components/DataView';
+import CalendarView from './components/CalendarView';
 import SettingsView from './components/SettingsView';
 import AccountView, { type AccountMode, type AccountSyncInfo, type AuthReply } from './components/AccountView';
 import ImportDrop from './components/ImportDrop';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const EMPTY: StoredData = { profile: {}, days: {}, imports: [] };
 
 export interface ImportState {
@@ -43,10 +44,11 @@ export interface ImportState {
   error?: string | null;
 }
 
-type Tab = 'overview' | 'trends' | 'plan' | 'data';
+type Tab = 'overview' | 'calendar' | 'trends' | 'plan' | 'data';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'calendar', label: 'Calendar' },
   { id: 'trends', label: 'Trends' },
   { id: 'plan', label: 'Plan' },
   { id: 'data', label: 'Data' },
@@ -60,6 +62,17 @@ const NAV_ICONS: Record<Tab, ReactNode> = {
       <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
       <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
       <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+    </svg>
+  ),
+  calendar: (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4.5" width="18" height="16" rx="2.5" />
+      <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
+      <circle cx="8" cy="13.6" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="13.6" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="16" cy="13.6" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="17" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="17" r="1.1" fill="currentColor" stroke="none" />
     </svg>
   ),
   trends: (
@@ -245,7 +258,7 @@ export default function App() {
       setData(cloud);
       saveLocal(cloud).catch(() => {});
       setSync({ lastSyncedAt: new Date().toISOString(), pendingChanges: 0, syncing: false, offline: false });
-      setView((v) => (v.startsWith('trends') || v === 'plan' || v === 'data' ? v : 'overview'));
+      setView((v) => (v.startsWith('trends') || v.startsWith('calendar') || v === 'plan' || v === 'data' ? v : 'overview'));
       void refreshPending();
     } catch (e) {
       // Offline or server unreachable: stay signed in, keep the local mirror on screen.
@@ -674,7 +687,7 @@ export default function App() {
   const emailHandle = user?.email?.split('@')[0] ?? 'account';
   const shortHandle = emailHandle.length > 14 ? `${emailHandle.slice(0, 13)}…` : emailHandle;
   const hasData = Object.keys(data.days).length > 0 && !!report;
-  const tab: Tab = (TABS.find((t) => t.id === view || (t.id === 'trends' && view.startsWith('trends')))?.id ?? 'overview') as Tab;
+  const tab: Tab = (TABS.find((t) => t.id === view || (t.id === 'trends' && view.startsWith('trends')) || (t.id === 'calendar' && view.startsWith('calendar')))?.id ?? 'overview') as Tab;
   const dayKeys = Object.keys(data.days).sort();
   const cloudStats = { days: dayKeys.length, firstDay: dayKeys[0], lastDay: dayKeys[dayKeys.length - 1] };
 
@@ -826,6 +839,8 @@ export default function App() {
           </div>
         ) : tab === 'overview' ? (
           <Overview report={report} days={data.days} onNavigate={setView} />
+        ) : tab === 'calendar' ? (
+          <CalendarView days={data.days} initialDay={view.startsWith('calendar:') ? view.split(':')[1] : undefined} />
         ) : tab === 'trends' ? (
           <Trends key={view} days={data.days} initialId={view.startsWith('trends:') ? view.split(':')[1] : undefined} />
         ) : tab === 'plan' ? (

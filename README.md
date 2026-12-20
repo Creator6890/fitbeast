@@ -51,6 +51,18 @@ Each flag carries the numbers that triggered it, what to do about it, and a cita
 - **Weekly plan:** 3–7 concrete actions generated from findings/focus areas (book a doctor visit, home sleep apnea test, ECG, Zone-2 minutes, interval session, strength sessions, extra steps, earlier bedtime, post-meal walks, recovery week, morning light, 60/60 hearing rule). Tick items off — progress resets each Monday and is stored on-device.
 - **Trends:** 20 metrics with 30/90/365/all ranges, 7-day moving average, hover/touch tooltip, range stats and last-30-days vs previous-30 comparison.
 
+### Calendar (month / week / day)
+
+The **Calendar** tab browses every recorded day the way Apple Health, Oura and Whoop do it:
+
+- **Month** — a Monday-start 6-week grid; each day carries a ring sized by the selected heat metric (`Day score`, `Steps`, `Sleep`, `Exercise`, `Active energy`, `HRV`, `Blood oxygen`, `Daylight`) and coloured red → amber → teal → lime against its goal (or the month's own range for HRV). Empty/future days stay quiet; below the grid sit the month's averages (avg day score, steps total, avg sleep, workouts) and a selected-day strip with score ring and six key numbers.
+- **Week** — seven bars for the chosen metric with values on top, a Mon–Sun picker, "Week at a glance" (avg day score, steps total, exercise, avg sleep, each with ▲/▼ vs the previous week) and the selected-day strip.
+- **Day** — hero verdict ("Strong day" + day-score ring + one-line summary + any Health notifications such as irregular-rhythm or high-HR alerts), a tile grid of every metric recorded that day (steps, sleep, resting HR, HRV, exercise, active energy, distance, stand hours, daylight, SpO₂, respiratory rate, breathing disturbances, wrist temperature, VO₂max, weight, environmental sound — each with a ▲/▼ vs its own 7-day average, direction-aware so a rising resting HR reads as a warning), a sleep card (bed/wake times, napkin stage bar for deep/core/REM and awake minutes) and the day's workouts.
+
+Navigation: ‹ › step by ±1 month / ±1 week / ±1 day depending on the view; **Latest** jumps to the newest day with data. Tapping a day selects it (strip updates); "Day detail →" or the Day segment opens the full day.
+
+Day score (`src/lib/calendar.ts`) is a 0–100 blend of steps, sleep, exercise, active energy and resting HR / HRV with piecewise curves; metrics absent on a day are dropped and weights renormalised, so a day with only a watch workout still gets a score.
+
 ### 4. Phone-first UI
 
 The layout is designed to be used on a phone browser (tested in WebKit with an iPhone 14 Pro viewport):
@@ -137,13 +149,13 @@ src/
     citations.ts            guideline references with links
     store.ts                IndexedDB + Supabase data access
     types.ts                shared types
-  components/               Overview, Trends, PlanView, DataView, SettingsView, ImportDrop, ui
+  components/               Overview, CalendarView, Trends, PlanView, DataView, SettingsView, ImportDrop, ui
   styles.css                design system (dark, lime accent), responsive
 public/manifest.webmanifest  PWA manifest (home-screen app)
 public/icons/               180/192/512px app icons
 supabase/schema.sql         tables + RLS + trigger (run once)
 scripts/make-sample.mjs     synthetic export.xml generator (--profile=healthy|risk --days=N)
-tests/                      Vitest: parser + engine (28 tests); tests/e2e/accounts.mjs = live accounts+persistence E2E (Playwright WebKit, 42 checks)
+tests/                      Vitest: parser + engine + calendar (39 tests); tests/e2e/accounts.mjs = live accounts+persistence E2E (Playwright WebKit, 42 checks)
 .github/workflows/deploy.yml
 ```
 
@@ -186,6 +198,7 @@ RPC: `delete_my_account()` (security definer, `auth.uid()`-scoped) deletes the c
 - Performance: 43 MB / 179k records parsed in 267 ms with 98 MB heap (Node 24, same parser code).
 - SQL: `bash supabase/rls_test.sh` starts a throwaway PostgreSQL cluster, applies the schema twice and runs 33 RLS/schema checks — all pass (incl. cross-user reads/writes, anon denial, signup trigger, self-service `delete_my_account()` cascade); adding a permissive policy makes the isolation check fail (mutation test).
 - Live backend (the real Supabase project, over REST with the publishable key): 20 checks — signup returns a session, profiles trigger fires, upsert replaces a day, a second user reads 0 of the first user's rows, cross-user inserts/patch are refused (403 / 0 rows), anon is denied (401).
+- Calendar E2E in WebKit (iPhone 14 Pro, 37 checks): 5-tab nav includes Calendar → month grid has 42 cells, ring day count, strip + 4-stat summary, day tap updates selection, metric chip re-colours rings (value 90 → 8.7k on Steps), month prev/next round-trip, Latest jumps to newest day → week bars (7 cols, goal legend, ▲▼ vs last week), bar tap selects day → day view hero verdict + 15 tiles + sleep/workouts card, prev/next day, empty-day states, zero overflow at every step, no JS errors; desktop 1280×900 renders likewise. Unit tests: `tests/calendar.test.ts` (11 tests: grids, month shift clamping, labels, day score, heat fractions/colours).
 - Accounts E2E in WebKit against the built app (42 checks): sign-up → import → cloud rows verified in Postgres → reload keeps session without duplicating imports → wrong-password and forgot-password flows → second device sign-in sees the same 120 days → second account starts empty and is isolated → back to first account → **offline import queues in the outbox and flushes on reconnect** → delete account removes auth user + cascades data → no JS errors.
 
 ## Known limitations
